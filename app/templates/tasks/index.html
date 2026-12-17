@@ -1,0 +1,93 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/forms.html" import avatar %}
+{% block title %}Chores{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Who does what</p>
+    <h1>Chores</h1>
+  </div>
+  <button class="btn btn-primary" type="button" data-toggle="#add-task" aria-expanded="{{ 'true' if open_form else 'false' }}">
+    {{ icon('plus') }} New chore
+  </button>
+</header>
+
+<section id="add-task" class="card card-pink collapsible {{ 'open' if open_form }}">
+  <h2>Add a chore</h2>
+  <form method="post" action="{{ url_for('tasks.create') }}" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% include "tasks/_form.html" %}
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">Save chore</button>
+      <button class="btn btn-ghost" type="button" data-toggle="#add-task">Cancel</button>
+    </div>
+  </form>
+</section>
+
+<form class="filters card" method="get" role="search">
+  <label class="field grow">
+    <span>Search</span>
+    <span class="input-icon">{{ icon('search', 18) }}<input type="search" name="q" value="{{ filters.q }}" placeholder="Search chores…"></span>
+  </label>
+  <label class="field">
+    <span>Person</span>
+    <select name="member">
+      <option value="">Everyone</option>
+      {% for m in members %}<option value="{{ m.id }}" {{ 'selected' if filters.member == m.id }}>{{ m.name }}</option>{% endfor %}
+    </select>
+  </label>
+  <label class="field">
+    <span>Status</span>
+    <select name="status">
+      <option value="">Any status</option>
+      {% for key, label in statuses.items() %}<option value="{{ key }}" {{ 'selected' if filters.status == key }}>{{ label }}</option>{% endfor %}
+    </select>
+  </label>
+  <div class="filter-buttons">
+    <button class="btn btn-dark" type="submit">Filter</button>
+    {% if filters.q or filters.member or filters.status %}<a class="btn btn-ghost" href="{{ url_for('tasks.index') }}">Reset</a>{% endif %}
+  </div>
+</form>
+
+<p class="result-count">{{ tasks|length }} chore{{ '' if tasks|length == 1 else 's' }} found</p>
+
+{% if tasks %}
+<ul class="task-list">
+  {% for task in tasks %}
+  <li class="task status-{{ task.status }} {{ 'overdue' if task.is_overdue }}">
+    <form method="post" action="{{ url_for('tasks.change_status', task_id=task.id) }}" class="status-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="next" value="{{ request.full_path }}">
+      <label class="visually-hidden" for="status-{{ task.id }}">Status of {{ task.title }}</label>
+      <select id="status-{{ task.id }}" name="status" class="status-select" data-autosubmit>
+        {% for key, label in statuses.items() %}<option value="{{ key }}" {{ 'selected' if task.status == key }}>{{ label }}</option>{% endfor %}
+      </select>
+      <noscript><button class="btn btn-small" type="submit">Save</button></noscript>
+    </form>
+    <div class="task-body">
+      <h3>{{ task.title }}</h3>
+      {% if task.notes %}<p class="task-notes">{{ task.notes }}</p>{% endif %}
+      <div class="chips">
+        <span class="chip chip-member">{{ avatar(task.member, 'xs') }} {{ task.member.name }}</span>
+        <span class="chip {{ 'chip-bad' if task.is_overdue }}">{{ task.due_date | due_label }}</span>
+        <span class="chip chip-{{ task.priority }}">{{ task.priority|capitalize }} priority</span>
+      </div>
+    </div>
+    <div class="row-actions">
+      <a class="icon-btn" href="{{ url_for('tasks.edit', task_id=task.id) }}" aria-label="Edit {{ task.title }}">{{ icon('edit', 18) }}</a>
+      <form method="post" action="{{ url_for('tasks.delete', task_id=task.id) }}" data-confirm="Delete the chore “{{ task.title }}”?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="icon-btn danger" type="submit" aria-label="Delete {{ task.title }}">{{ icon('trash', 18) }}</button>
+      </form>
+    </div>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<div class="empty card">
+  <p class="empty-big">¯\_(ツ)_/¯</p>
+  <p>No chores match. {% if filters.q or filters.member or filters.status %}<a href="{{ url_for('tasks.index') }}">Clear the filters</a>{% else %}Add the first one above!{% endif %}</p>
+</div>
+{% endif %}
+{% endblock %}

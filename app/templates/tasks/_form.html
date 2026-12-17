@@ -1,0 +1,8 @@
+{% from "partials/forms.html" import input, select, textarea %}
+<div class="form-grid">
+  {{ input('title', 'What needs doing?', form, errors, placeholder='e.g. Take out the trash', required=true, attrs='maxlength=120') }}
+  {{ select('member_id', 'Assigned to', form, errors, members | map('attr_pair', 'id', 'name') | list, required=true, empty_label='Choose a person') }}
+  {{ input('due_date', 'Due date', form, errors, type='date') }}
+  {{ select('priority', 'Priority', form if form.get('priority') else {'priority': 'normal'}, errors, priorities | map('same_pair') | list) }}
+  <div class="span-all">{{ textarea('notes', 'Notes', form, errors, placeholder='Anything to remember? (optional)') }}</div>
+</div>
