@@ -1,0 +1,125 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/forms.html" import avatar %}
+{% block title %}Summary{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">For the family manager</p>
+    <h1>Summary</h1>
+  </div>
+  <div class="month-switch">
+    <a class="icon-btn" href="{{ url_for('summary.index', month=prev_month) }}" aria-label="Previous month">{{ icon('left') }}</a>
+    <form method="get"><label class="visually-hidden" for="month">Month</label>
+      <input id="month" type="month" name="month" value="{{ month_value }}" data-autosubmit></form>
+    <a class="icon-btn" href="{{ url_for('summary.index', month=next_month) }}" aria-label="Next month">{{ icon('right') }}</a>
+  </div>
+</header>
+
+<section class="kpis">
+  <article class="kpi kpi-blue">
+    <p class="kpi-label">Spent in {{ month_title }}</p>
+    <p class="kpi-value">{{ s.spent|money }}</p>
+    {% if s.change_percent is not none %}
+      <p class="kpi-note">{{ '▲' if s.change_percent > 0 else '▼' }} {{ '%.0f'|format(s.change_percent|abs) }}% vs last month ({{ s.prev_spent|money }})</p>
+    {% else %}<p class="kpi-note">No data for last month</p>{% endif %}
+  </article>
+  <article class="kpi kpi-pink">
+    <p class="kpi-label">Budget used</p>
+    <p class="kpi-value">{{ '%.0f'|format(s.budget_used) ~ '%' if s.budget_used is not none else '—' }}</p>
+    <p class="kpi-note">of {{ s.total_budget|money }}{% if s.is_current %} · forecast {{ s.forecast|money }}{% endif %}</p>
+  </article>
+  <article class="kpi kpi-orange">
+    <p class="kpi-label">Open chores</p>
+    <p class="kpi-value">{{ s.open_tasks }}</p>
+    <p class="kpi-note">{{ s.overdue }} overdue · {{ s.done_in_month }} done this month</p>
+  </article>
+  <article class="kpi kpi-cyan">
+    <p class="kpi-label">To buy</p>
+    <p class="kpi-value">{{ s.to_buy }}</p>
+    <p class="kpi-note"><a href="{{ url_for('shopping.index') }}">Open the shopping list →</a></p>
+  </article>
+</section>
+
+<section class="card card-yellow insights">
+  <h2>{{ icon('spark') }} What to do</h2>
+  <ul>
+    {% for tip in s.insights %}<li class="tip tip-{{ tip.level }}">{{ tip.text }}</li>{% endfor %}
+  </ul>
+</section>
+
+<div class="chart-grid">
+  <section class="card chart-card wide">
+    <h2>Spending vs budget pace</h2>
+    <p class="muted">If the pink line is above the dashed line, the family spends faster than planned.</p>
+    <div class="chart-box"><canvas id="paceChart" aria-label="Cumulative spending compared to budget pace" role="img"></canvas></div>
+  </section>
+  <section class="card chart-card">
+    <h2>By category</h2>
+    <div class="chart-box"><canvas id="categoryChart" aria-label="Spending by category" role="img"></canvas></div>
+  </section>
+  <section class="card chart-card">
+    <h2>Who paid</h2>
+    <div class="chart-box"><canvas id="memberChart" aria-label="Spending by family member" role="img"></canvas></div>
+  </section>
+  <section class="card chart-card">
+    <h2>Last 6 months</h2>
+    <div class="chart-box"><canvas id="historyChart" aria-label="Spending in the last six months" role="img"></canvas></div>
+  </section>
+  <section class="card chart-card">
+    <h2>Chores per person</h2>
+    <div class="chart-box"><canvas id="taskChart" aria-label="Chores per family member" role="img"></canvas></div>
+  </section>
+</div>
+
+<section class="card" id="budgets">
+  <h2>Budgets by category</h2>
+  <form method="post" action="{{ url_for('summary.save_budgets') }}" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="month" value="{{ month_value }}">
+    <div class="budget-list">
+      {% for c in s.categories %}
+      {% set pct = c.percent or 0 %}
+      <div class="budget-row {{ 'over' if c.percent and c.percent > 100 else ('near' if c.percent and c.percent >= 85) }}">
+        <div class="budget-name"><span class="chip cat cat-{{ c.name|lower }}">{{ c.name }}</span></div>
+        <div class="budget-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ [pct, 100]|min|round|int }}"
+             aria-label="{{ c.name }} budget used">
+          <span style="width: {{ [pct, 100]|min }}%"></span>
+        </div>
+        <div class="budget-numbers">{{ c.spent|money }}{% if c.limit is not none %} / {{ c.limit|money }} <b>{{ '%.0f'|format(pct) }}%</b>{% endif %}</div>
+        <label class="budget-input"><span class="visually-hidden">{{ c.name }} monthly limit</span>
+          <input type="text" inputmode="decimal" name="limit_{{ c.name }}" value="{{ '%.2f'|format(c.limit) if c.limit is not none }}" placeholder="No limit">
+        </label>
+      </div>
+      {% endfor %}
+    </div>
+    <div class="form-actions"><button class="btn btn-primary" type="submit">Save budgets</button></div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>Family this month</h2>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>Person</th><th class="num">Paid</th><th class="num">Open chores</th><th class="num">Overdue</th><th class="num">Done this month</th></tr></thead>
+      <tbody>
+        {% for (member, paid), row in zip(s.members, s.tasks) %}
+        <tr>
+          <td data-label="Person"><span class="chip chip-member">{{ avatar(member, 'xs') }} {{ member.name }}</span></td>
+          <td data-label="Paid" class="num">{{ paid|money }}</td>
+          <td data-label="Open chores" class="num">{{ row.open }}</td>
+          <td data-label="Overdue" class="num {{ 'bad' if row.overdue }}">{{ row.overdue }}</td>
+          <td data-label="Done this month" class="num">{{ row.done }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<script id="chart-data" type="application/json" data-currency="{{ currency }}">{{ chart_data|tojson }}</script>
+{% endblock %}
+{% block scripts %}
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.7/dist/chart.umd.min.js" defer></script>
+<script src="{{ url_for('static', filename='js/charts.js') }}" defer></script>
+{% endblock %}
