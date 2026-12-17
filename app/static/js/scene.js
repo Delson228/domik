@@ -374,7 +374,8 @@ async function init() {
     place("cabinet", { x, z: BACK + cabinetDepth / 2, y: FLOOR });
     place("upper", { x, z: BACK + 0.24, y: 1.75 });
   }
-  place("fridge", { x: 0.5, z: BACK + 0.45, y: FLOOR });
+  const fridge = place("fridge", { x: 0.5, z: BACK + 0.45, y: FLOOR });
+  const FRIDGE_TOP = FLOOR + fridge.userData.size.y;
   const MACHINE = new THREE.Vector3(-1.55, COUNTER_TOP, BACK + 0.42);
   const machine = place("machine", { x: MACHINE.x, z: MACHINE.z, y: COUNTER_TOP });
   place("toaster", { x: -2.5, z: BACK + 0.45, y: COUNTER_TOP });
@@ -522,7 +523,7 @@ async function init() {
   const SEATS = {
     mom: [0.15, -0.2, 0], boy: [1.05, -0.2, 0], girl: [-0.55, 0.5, Math.PI / 2], dad: [1.75, 0.5, -Math.PI / 2],
   };
-  const CHAIR_TURN = Math.PI;   // the chair model's back is on +z
+  const CHAIR_TURN = 0;   // the chair model already faces +z
   for (const [x, z, rot] of Object.values(SEATS)) place("chair", { x, z, y: FLOOR, rot: rot + CHAIR_TURN });
   // lamp above the table hangs from the roof, so it flies away with it
   place("lamp", { x: TABLE.x, z: TABLE.z, y: 3.09 - 0.23 * FURN, parent: roof });
@@ -551,16 +552,18 @@ async function init() {
       acts[clip.name] = a;
     }
     const bones = {};
-    const rest = [];
     inner.traverse((o) => {
       if (o.isBone || o.type === "Object3D" || o.type === "Group") bones[o.name] = o;
-      if (o !== inner) rest.push([o, o.position.clone(), o.quaternion.clone()]);
       if (o.isMesh) o.frustumCulled = false;   // animated meshes move outside their bind-pose box
     });
+    // bones we turn by hand after the animation (head, legs). The mixer only writes a bone when its
+    // value changes, so we put back what it wrote last time before every update: tweaks never pile up.
+    const tweakable = ["head", "leg-left", "leg-right"].map((n) => bones[n]).filter(Boolean);
+    const saved = tweakable.map((b) => b.quaternion.clone());
     // pose([[clip, time, weight], ...]) sets the animation exactly; time is in seconds
     function pose(list) {
       for (const a of Object.values(acts)) a.setEffectiveWeight(0);
-      for (const [o, pos, quat] of rest) { o.position.copy(pos); o.quaternion.copy(quat); }
+      tweakable.forEach((b, i) => b.quaternion.copy(saved[i]));
       for (const [clip, time, w = 1, loop = true] of list) {
         const a = acts[clip];
         if (!a) continue;
@@ -569,6 +572,7 @@ async function init() {
         a.setEffectiveWeight(w);
       }
       mixer.update(0);
+      tweakable.forEach((b, i) => saved[i].copy(b.quaternion));
     }
     const duration = (clip) => (acts[clip] ? acts[clip].getClip().duration : 1);
     return { group, inner, pose, duration, bones, scale };
@@ -580,10 +584,12 @@ async function init() {
   const girl = character("girl", KID * 0.95);
   const cat = character("cat", 0.21);
   const dog = character("dog", 0.33);
-  const SIT_DROP = 0.0;   // fine-tune for the sitting animation
+  const SIT_DROP = 0.09;  // the sit animation lowers the body: lift it so it rests on the cushion
+  const SIT_FORWARD = 0.07; // and slide it to the front of the seat so the legs hang down
+  const LEG_DANGLE = 0.5;   // bend the legs down from straight-out
   const SEAT_H = FLOOR + 0.24 * FURN;   // top of the chair cushion
   function seat(person, [x, z, rot]) {
-    person.group.position.set(x, SEAT_H + SIT_DROP, z);
+    person.group.position.set(x + Math.sin(rot) * SIT_FORWARD, SEAT_H + SIT_DROP, z + Math.cos(rot) * SIT_FORWARD);
     person.group.rotation.y = rot;
   }
   seat(mom, SEATS.mom); seat(boy, SEATS.boy); seat(girl, SEATS.girl);
@@ -627,11 +633,43 @@ async function init() {
   }
   const dadNow = {}, dogLead = {};
   const DOG_REST = new THREE.Vector3(2.45, FLOOR, 1.25);
-  const CAT_SPOT = new THREE.Vector3(2.35, FLOOR, -1.75);
-  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.06, 24), std(C.purple, { roughness: 0.4 }));
-  bowl.position.set(CAT_SPOT.x, FLOOR + 0.03, CAT_SPOT.z + 0.3);
-  shadows(bowl);
-  world.add(bowl);
+  // the cat lives on top of the fridge: her bowl and a ball of yarn are up there too
+  const CAT_SPOT = new THREE.Vector3(0.3, FRIDGE_TOP, -2.05);
+  const bowl = new THREE.Group();
+  const bowlBody = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.065, 0.05, 24), std(C.purple, { roughness: 0.35 }));
+  bowlBody.position.y = 0.025;
+  const food = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.075, 0.01, 24), std(0x8a4a1c, { roughness: 0.9 }));
+  food.position.y = 0.045;
+  bowl.add(bowlBody, food);
+  bowl.position.set(CAT_SPOT.x, FRIDGE_TOP, CAT_SPOT.z + 0.32);
+  world.add(shadows(bowl));
+  const yarn = new THREE.Group();
+  const yarnMat = std(C.pink, { roughness: 0.95 });
+  yarn.add(new THREE.Mesh(new THREE.SphereGeometry(0.06, 16, 12), yarnMat));
+  for (let i = 0; i < 4; i++) {
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(0.06, 0.006, 6, 24), std(0xff66cc, { roughness: 0.95 }));
+    ring.rotation.set(i * 0.8, i * 1.3, 0);
+    yarn.add(ring);
+  }
+  const thread = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0, -0.04, 0.05), new THREE.Vector3(0.05, -0.06, 0.12), new THREE.Vector3(-0.02, -0.06, 0.2), new THREE.Vector3(0.04, -0.06, 0.26),
+  ]), 20, 0.005, 6), yarnMat);
+  yarn.add(thread);
+  yarn.position.set(0.8, FRIDGE_TOP + 0.06, -1.95);
+  world.add(shadows(yarn));
+
+  // the dog's own bed next to dad's chair
+  const dogBed = new THREE.Group();
+  const bedBase = new THREE.Mesh(new THREE.CylinderGeometry(0.4, 0.42, 0.06, 32), std(C.orange, { roughness: 0.9 }));
+  bedBase.position.y = 0.03;
+  const bedRim = new THREE.Mesh(new THREE.TorusGeometry(0.38, 0.08, 12, 32), std(C.blue, { roughness: 0.9 }));
+  bedRim.rotation.x = Math.PI / 2;
+  bedRim.position.y = 0.09;
+  const bedPillow = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.05, 32), std(C.yellow, { roughness: 1 }));
+  bedPillow.position.y = 0.08;
+  dogBed.add(bedBase, bedRim, bedPillow);
+  dogBed.position.copy(DOG_REST);
+  world.add(shadows(dogBed));
 
   // ---------- floating cards with real numbers from the database ----------
   function cardTexture(title, value, bg) {
@@ -754,6 +792,10 @@ async function init() {
     return person.group.localToWorld(out);
   }
 
+  function dangle(person, amount) {
+    for (const n of ["leg-left", "leg-right"]) if (person.bones[n]) person.bones[n].rotateX(LEG_DANGLE * amount);
+  }
+
   function update(p, time) {
     // sky: night -> sunrise
     const dawn = smooth(0.04, 0.36, p);
@@ -799,7 +841,7 @@ async function init() {
     // ----- dad -----
     dadState(p, dadNow);
     const sitting = smooth(T.sit[0], T.sit[1], p);
-    const seatPos = tmp.set(SEATS.dad[0], SEAT_H + SIT_DROP, SEATS.dad[1]);
+    const seatPos = tmp.set(SEATS.dad[0] + Math.sin(SEATS.dad[2]) * SIT_FORWARD, SEAT_H + SIT_DROP, SEATS.dad[1] + Math.cos(SEATS.dad[2]) * SIT_FORWARD);
     dad.group.position.copy(dadNow.pos).lerp(seatPos, sitting);
     dad.group.rotation.y = sitting > 0 ? lerpAngle(dadNow.yaw, SEATS.dad[2], sitting) : dadNow.yaw;
     const walkTime = (dadNow.dist / STRIDE) * dad.duration("walk");
@@ -807,7 +849,7 @@ async function init() {
     const take = smooth(T.take[0], T.take[1], p);
     const talk = smooth(T.talk[0], T.talk[0] + 0.04, p);
     if (sitting > 0) {
-      dad.pose([["sit", time, sitting], [dadNow.moving ? "walk" : "idle", dadNow.moving ? walkTime : time, 1 - sitting]]);
+      dad.pose([["sit", 0, sitting], [dadNow.moving ? "walk" : "idle", dadNow.moving ? walkTime : time, 1 - sitting]]);
     } else if (dadNow.moving) {
       const carrying = p > T.walkTable[0];
       dad.pose([["walk", walkTime, carrying ? 0.7 : 1], ["holding-right", time, carrying ? 0.3 : 0]]);
@@ -821,11 +863,12 @@ async function init() {
 
     // ----- the family at the table -----
     [mom, boy, girl].forEach((person, i) => {
-      const nod = Math.max(0, Math.sin(time * 0.9 + i * 2.1));
-      person.pose([["sit", time + i], [i % 2 ? "emote-no" : "emote-yes", time * 0.8 + i, 0.25 * talk * nod]]);
+      person.pose([["sit", 0]]);
+      dangle(person, 1);
       const head = person.bones.head;
       if (head) head.rotateY(Math.sin(time * 0.7 + i * 2) * 0.25 * (0.3 + talk * 0.7));
     });
+    dangle(dad, sitting);
     if (sitting >= 1) {
       const head = dad.bones.head;
       if (head) head.rotateY(Math.sin(time * 0.8) * 0.22 * talk);
@@ -886,16 +929,17 @@ async function init() {
     const side = tmpV.set(Math.cos(dogLead.yaw), 0, -Math.sin(dogLead.yaw)).multiplyScalar(0.42);
     const settle = smooth(T.sit[0], T.sit[1] + 0.02, p);
     dog.group.position.copy(dogLead.pos).add(side).lerp(DOG_REST, settle);
-    dog.group.position.y = Math.max(dog.group.position.y, dogLead.pos.y);
-    dog.group.rotation.y = settle > 0 ? lerpAngle(dogLead.yaw, -Math.PI / 2 - 0.4, settle) : dogLead.yaw;
+    dog.group.position.y = Math.max(dog.group.position.y, dogLead.pos.y) + 0.1 * smooth(0.6, 1, settle);   // steps onto the bed
+    dog.group.rotation.y = settle > 0 ? lerpAngle(dogLead.yaw, -Math.PI / 2 - 0.6, settle) : dogLead.yaw;
+    dog.inner.rotation.x = -0.32 * smooth(0.7, 1, settle);   // sits down: front up, back down
     const dogWalk = (dogLead.dist / 0.55) * dog.duration("walk");
-    if (dogLead.moving && settle < 1) dog.pose([["walk", dogWalk]]);
-    else if (p > T.sit[1] && p < T.talk[1]) dog.pose([["gesture-positive", time * 0.8]]);
+    if (dogLead.moving && settle < 0.8) dog.pose([["walk", dogWalk]]);
     else dog.pose([["idle", time]]);
 
     // ----- the cat eats, then dances when everyone is at the table -----
     cat.group.position.copy(CAT_SPOT);
     cat.group.rotation.y = 0;
+    yarn.rotation.y = Math.sin(time * 0.6) * 0.3;
     const party = smooth(T.talk[0], T.talk[0] + 0.03, p);
     const snack = smooth(0, 0.4, (time % 12) - 8) * (1 - smooth(10.6, 11.2, time % 12));   // eats ~3 s out of every 12
     cat.pose([["idle", time, (1 - party) * (1 - snack)], ["eat", time * 0.8, (1 - party) * snack], ["dance", time, party]]);
