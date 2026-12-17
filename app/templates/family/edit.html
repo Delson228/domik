@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Edit {{ member.name }}{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow"><a href="{{ url_for('family.index') }}">← Family</a></p>
+    <h1>Edit {{ member.name }}</h1>
+  </div>
+</header>
+<section class="card card-orange narrow">
+  <form method="post" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% include "family/_form.html" %}
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">Save changes</button>
+      <a class="btn btn-ghost" href="{{ url_for('family.index') }}">Cancel</a>
+    </div>
+  </form>
+</section>
+{% endblock %}

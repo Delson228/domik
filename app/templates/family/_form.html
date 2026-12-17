@@ -1,0 +1,18 @@
+{% from "partials/forms.html" import input, select, field_error %}
+<div class="form-grid">
+  {{ input('name', 'Name', form, errors, placeholder='e.g. Uncle Bob', required=true, attrs='maxlength=40') }}
+  {{ select('role', 'Role', form, errors, roles | map('same_pair') | list, required=true) }}
+  <fieldset class="field span-all {{ 'has-error' if errors.get('color') }}">
+    <legend>Color</legend>
+    <div class="swatches">
+      {% set chosen = form.get('color') or colors[0] %}
+      {% for c in colors %}
+        <label class="swatch" style="--c: {{ c }}">
+          <input type="radio" name="color" value="{{ c }}" {{ 'checked' if chosen == c }}>
+          <span class="visually-hidden">{{ c }}</span>
+        </label>
+      {% endfor %}
+    </div>
+    {{ field_error(errors, 'color') }}
+  </fieldset>
+</div>

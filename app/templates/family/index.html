@@ -1,0 +1,58 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/forms.html" import avatar %}
+{% block title %}Family{% endblock %}
+{% block content %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">The crew</p>
+    <h1>Family</h1>
+  </div>
+  <button class="btn btn-primary" type="button" data-toggle="#add-member" aria-expanded="{{ 'true' if open_form else 'false' }}">
+    {{ icon('plus') }} Add person
+  </button>
+</header>
+
+<section id="add-member" class="card card-orange collapsible {{ 'open' if open_form }}">
+  <h2>Add a family member</h2>
+  <form method="post" action="{{ url_for('family.create') }}" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% include "family/_form.html" %}
+    <div class="form-actions">
+      <button class="btn btn-primary" type="submit">Add</button>
+      <button class="btn btn-ghost" type="button" data-toggle="#add-member">Cancel</button>
+    </div>
+  </form>
+</section>
+
+<div class="member-grid">
+  {% for card in cards %}
+  {% set m = card.member %}
+  <article class="member-card" style="--c: {{ m.color }}; --t: {{ m.text_color }}">
+    <div class="member-top">
+      {{ avatar(m, 'lg') }}
+      <div>
+        <h2>{{ m.name }}</h2>
+        <p class="role">{{ m.role }}</p>
+      </div>
+    </div>
+    <dl class="member-stats">
+      <div><dt>Open chores</dt><dd>{{ card.open_tasks }}</dd></div>
+      <div><dt>Done</dt><dd>{{ card.done_tasks }}</dd></div>
+      <div><dt>Paid this month</dt><dd>{{ card.spent|money }}</dd></div>
+    </dl>
+    <div class="member-actions">
+      <a class="btn btn-small btn-ghost" href="{{ url_for('tasks.index', member=m.id) }}">Chores</a>
+      <a class="btn btn-small btn-ghost" href="{{ url_for('expenses.index', member=m.id) }}">Expenses</a>
+      <a class="icon-btn" href="{{ url_for('family.edit', member_id=m.id) }}" aria-label="Edit {{ m.name }}">{{ icon('edit', 18) }}</a>
+      <form method="post" action="{{ url_for('family.delete', member_id=m.id) }}" data-confirm="Remove {{ m.name }} from the family?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="icon-btn danger" type="submit" aria-label="Remove {{ m.name }}">{{ icon('trash', 18) }}</button>
+      </form>
+    </div>
+  </article>
+  {% else %}
+  <div class="empty card"><p class="empty-big">0 people</p><p>Add the first family member above.</p></div>
+  {% endfor %}
+</div>
+{% endblock %}
