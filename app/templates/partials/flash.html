@@ -1,0 +1,12 @@
+{% with messages = get_flashed_messages(with_categories=true) %}
+  {% if messages %}
+    <div class="flashes" role="status" aria-live="polite">
+      {% for category, message in messages %}
+        <div class="flash flash-{{ category }}">
+          <strong>{{ 'Oops!' if category == 'error' else 'Done!' }}</strong> {{ message }}
+          <button type="button" class="flash-close" aria-label="Close message">×</button>
+        </div>
+      {% endfor %}
+    </div>
+  {% endif %}
+{% endwith %}

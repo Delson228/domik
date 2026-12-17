@@ -1,0 +1,41 @@
+{# Reusable form fields. Each shows the error message for its field, if there is one. #}
+
+{% macro field_error(errors, name) -%}
+  {% if errors.get(name) %}<p class="field-error" id="{{ name }}-error">{{ errors[name] }}</p>{% endif %}
+{%- endmacro %}
+
+{% macro input(name, label, form, errors, type='text', placeholder='', required=false, attrs='') -%}
+<label class="field {{ 'has-error' if errors.get(name) }}">
+  <span>{{ label }}{% if required %} <b aria-hidden="true">*</b>{% endif %}</span>
+  <input type="{{ type }}" name="{{ name }}" value="{{ form.get(name, '') }}" placeholder="{{ placeholder }}"
+         {% if required %}required{% endif %} {% if errors.get(name) %}aria-invalid="true" aria-describedby="{{ name }}-error"{% endif %} {{ attrs|safe }}>
+  {{ field_error(errors, name) }}
+</label>
+{%- endmacro %}
+
+{% macro textarea(name, label, form, errors, placeholder='') -%}
+<label class="field {{ 'has-error' if errors.get(name) }}">
+  <span>{{ label }}</span>
+  <textarea name="{{ name }}" rows="3" maxlength="500" placeholder="{{ placeholder }}"
+            {% if errors.get(name) %}aria-invalid="true"{% endif %}>{{ form.get(name, '') }}</textarea>
+  {{ field_error(errors, name) }}
+</label>
+{%- endmacro %}
+
+{% macro select(name, label, form, errors, options, required=false, empty_label=None) -%}
+{# options: list of (value, text) #}
+<label class="field {{ 'has-error' if errors.get(name) }}">
+  <span>{{ label }}{% if required %} <b aria-hidden="true">*</b>{% endif %}</span>
+  <select name="{{ name }}" {% if required %}required{% endif %} {% if errors.get(name) %}aria-invalid="true"{% endif %}>
+    {% if empty_label %}<option value="">{{ empty_label }}</option>{% endif %}
+    {% for value, text in options %}
+      <option value="{{ value }}" {{ 'selected' if form.get(name, '')|string == value|string }}>{{ text }}</option>
+    {% endfor %}
+  </select>
+  {{ field_error(errors, name) }}
+</label>
+{%- endmacro %}
+
+{% macro avatar(member, size='') -%}
+  <span class="avatar {{ size }}" style="--c: {{ member.color }}; --t: {{ member.text_color }}" title="{{ member.name }}">{{ member.initials }}</span>
+{%- endmacro %}

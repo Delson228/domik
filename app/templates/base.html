@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Domik{% endblock %} · Domik</title>
+  <link rel="icon" href="{{ url_for('static', filename='img/favicon.svg') }}" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Comic+Neue:wght@400;700&family=Rubik+Mono+One&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body class="app">
+  {% from "partials/icons.html" import icon %}
+  {% set nav = [
+    ('summary.index', 'Summary', 'chart'),
+    ('tasks.index', 'Chores', 'check'),
+    ('expenses.index', 'Expenses', 'coin'),
+    ('shopping.index', 'Shopping', 'cart'),
+    ('family.index', 'Family', 'people'),
+  ] %}
+  {% set current = request.endpoint.split('.')[0] if request.endpoint else '' %}
+
+  <aside class="sidebar">
+    <a class="brand" href="{{ url_for('main.landing') }}">
+      <img src="{{ url_for('static', filename='img/favicon.svg') }}" alt="" width="40" height="40">
+      <span>Domik</span>
+    </a>
+    <nav class="side-nav" aria-label="Main">
+      {% for endpoint, label, ico in nav %}
+        <a href="{{ url_for(endpoint) }}" class="{{ 'active' if current == endpoint.split('.')[0] }}"
+           {% if current == endpoint.split('.')[0] %}aria-current="page"{% endif %}>
+          {{ icon(ico) }}<span>{{ label }}</span>
+        </a>
+      {% endfor %}
+    </nav>
+    <p class="side-note">Family HQ ★ no real data inside</p>
+  </aside>
+
+  <header class="mobile-top">
+    <a class="brand" href="{{ url_for('main.landing') }}" aria-label="Domik home page">
+      <img src="{{ url_for('static', filename='img/favicon.svg') }}" alt="" width="32" height="32">
+      <span>Domik</span>
+    </a>
+    <a class="btn btn-small btn-ghost" href="{{ url_for('main.landing') }}">← 3D home</a>
+  </header>
+
+  <div class="marquee" aria-hidden="true"><span>DOMIK ★ CHORES ★ MONEY ★ GROCERIES ★ FAMILY HQ ★ DOMIK ★ CHORES ★ MONEY ★ GROCERIES ★ FAMILY HQ ★&nbsp;</span><span>DOMIK ★ CHORES ★ MONEY ★ GROCERIES ★ FAMILY HQ ★ DOMIK ★ CHORES ★ MONEY ★ GROCERIES ★ FAMILY HQ ★&nbsp;</span></div>
+
+  <main class="content" id="main">
+    {% include "partials/flash.html" %}
+    {% block content %}{% endblock %}
+  </main>
+
+  <nav class="bottom-nav" aria-label="Main">
+    {% for endpoint, label, ico in nav %}
+      <a href="{{ url_for(endpoint) }}" class="{{ 'active' if current == endpoint.split('.')[0] }}">
+        {{ icon(ico) }}<span>{{ label }}</span>
+      </a>
+    {% endfor %}
+  </nav>
+
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>
