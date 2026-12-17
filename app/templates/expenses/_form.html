@@ -1,0 +1,8 @@
+{% from "partials/forms.html" import input, select %}
+<div class="form-grid">
+  {{ input('title', 'What was it?', form, errors, placeholder='e.g. Supermarket', required=true, attrs='maxlength=120') }}
+  {{ input('amount', 'Amount (' ~ currency ~ ')', form, errors, type='text', placeholder='12.50', required=true, attrs='inputmode=decimal') }}
+  {{ select('category', 'Category', form, errors, categories | map('same_pair') | list, required=true, empty_label='Choose a category') }}
+  {{ select('member_id', 'Paid by', form, errors, members | map('attr_pair', 'id', 'name') | list, required=true, empty_label='Choose a person') }}
+  {{ input('spent_on', 'Date', form, errors, type='date', required=true, attrs='max=' ~ today.isoformat()) }}
+</div>
