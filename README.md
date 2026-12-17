@@ -3,7 +3,7 @@
 **Domik** (Russian for "little house") is a web app where a family keeps its chores, expenses and
 shopping list in one place, with a summary page that shows where the money goes and who is falling behind.
 
-**Live demo:** _add the Render link here after deploying_
+**Live demo:** https://domik-68yh.onrender.com (free plan: the first visit after a quiet period can take about a minute)
 
 All people and numbers in the demo are invented.
 
