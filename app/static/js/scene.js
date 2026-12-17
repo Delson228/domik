@@ -9,6 +9,7 @@ import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 const canvas = document.getElementById("scene");
 const story = document.getElementById("story");
@@ -85,7 +86,8 @@ async function loadModels() {
 async function init() {
   const models = await loadModels();
 
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, isSmall ? 1.5 : 1.75));
+  let pixelRatio = Math.min(window.devicePixelRatio, isSmall ? 1.25 : 1.5);
+  renderer.setPixelRatio(pixelRatio);
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -101,6 +103,8 @@ async function init() {
   const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 300);
   const world = new THREE.Group();
   scene.add(world);
+  const scenery = new THREE.Group();   // everything that never moves: glued into a few big meshes below
+  world.add(scenery);
 
   // ---------- helpers ----------
   const FLOOR = 0.1;          // top of the house floor
@@ -110,7 +114,7 @@ async function init() {
     return obj;
   }
   // Put a copy of a model on the ground, centred on (x, z), turned by rot
-  function place(name, { x = 0, y = 0, z = 0, rot = 0, s = FURN, parent = world, cast = true } = {}) {
+  function place(name, { x = 0, y = 0, z = 0, rot = 0, s = FURN, parent = scenery, cast = true } = {}) {
     const obj = models[name].scene.clone(true);
     obj.scale.setScalar(s);
     const box = new THREE.Box3().setFromObject(obj);
@@ -252,7 +256,7 @@ async function init() {
     if (Math.abs(x - DOOR_X) < 0.8) continue;
     place("fence", { x, z: 11.1, s: 1.3 });
   }
-  const gate = place("gate", { x: DOOR_X, z: 11.1, s: 1.3 });
+  const gate = place("gate", { x: DOOR_X, z: 11.1, s: 1.3, parent: world });
 
   // trees (hand placed so they frame the house, not hide it)
   const TREES = [
@@ -273,7 +277,7 @@ async function init() {
     if (Math.abs(x) < 3.8 && Math.abs(z) < 3.4) continue;                 // house
     if (Math.abs(x - DOOR_X) < 1.1 && z > 2 && z < 12) continue;           // path
     const [name, s] = SMALL[Math.floor(r2() * SMALL.length)];
-    place(name, { x, z, s: s * (0.8 + r2() * 0.5), rot: r2() * 6.28 });
+    place(name, { x, z, s: s * (0.8 + r2() * 0.5), rot: r2() * 6.28, cast: false });
   }
   // flower beds along the path
   for (let z = 4; z < 10.5; z += 0.9) {
@@ -802,6 +806,7 @@ async function init() {
     for (const k of ["top", "mid", "bottom"]) skyUniforms[k].value.lerpColors(NIGHT[k], DAWN[k], dawn);
     scene.fog.color.copy(skyUniforms.bottom.value).lerp(skyUniforms.mid.value, 0.5);
     starUniforms.time.value = time;
+    starUniforms.pr.value = pixelRatio;
     starUniforms.opacity.value = 1 - smooth(0.06, 0.3, p);
     moon.position.y = lerp(34, 10, smooth(0.05, 0.4, p));
     moon.visible = p < 0.45;
@@ -976,12 +981,66 @@ async function init() {
     progressBar.style.width = `${p * 100}%`;
   }
 
+  // ---------- speed: glue static models together ----------
+  // Hundreds of small meshes mean hundreds of draw calls. Meshes that share a material and never move
+  // are merged into one, so the GPU draws the whole garden and kitchen in a few dozen calls.
+  function mergeStatic(group) {
+    group.updateMatrixWorld(true);
+    const toGroup = new THREE.Matrix4().copy(group.matrixWorld).invert();
+    const buckets = new Map();
+    group.traverseVisible((o) => {
+      if (!o.isMesh || Array.isArray(o.material)) return;
+      const g = o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone();
+      for (const name of Object.keys(g.attributes)) if (!["position", "normal", "uv"].includes(name)) g.deleteAttribute(name);
+      g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(toGroup, o.matrixWorld));
+      const key = `${o.material.uuid}|${Object.keys(g.attributes).sort().join()}|${o.castShadow}`;
+      if (!buckets.has(key)) buckets.set(key, { material: o.material, cast: o.castShadow, list: [] });
+      buckets.get(key).list.push(g);
+    });
+    group.clear();
+    for (const { material, cast, list } of buckets.values()) {
+      const merged = mergeGeometries(list);
+      list.forEach((g) => g.dispose());
+      if (!merged) continue;
+      const m = new THREE.Mesh(merged, material);
+      m.castShadow = cast;
+      m.receiveShadow = true;
+      group.add(m);
+    }
+  }
+  mergeStatic(scenery);
+
+  // ---------- speed: if this computer struggles, drop the expensive extras ----------
+  let slowFrames = 0, frameCount = 0, quality = 2;
+  function adaptQuality(dt) {
+    frameCount++;
+    if (frameCount < 30) return;               // ignore the first frames while things warm up
+    slowFrames = dt > 1 / 40 ? slowFrames + 1 : Math.max(0, slowFrames - 1);
+    if (slowFrames < 45 || quality === 0) return;
+    slowFrames = 0;
+    quality--;
+    if (quality === 1) {                       // step 1: no glow, fewer pixels
+      composer = null;
+      pixelRatio = 1;
+    } else {                                   // step 2: simple shadows, even fewer pixels
+      pixelRatio = 0.8;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
+      sun.shadow.mapSize.set(1024, 1024);
+      sun.shadow.map?.dispose();
+      sun.shadow.map = null;
+      scene.traverse((o) => { if (o.material && !Array.isArray(o.material)) o.material.needsUpdate = true; });
+    }
+    renderer.setPixelRatio(pixelRatio);
+    resize();
+  }
+
   // ---------- main loop ----------
   const clock = new THREE.Clock();
   function frame() {
     requestAnimationFrame(frame);
     if (!onScreen) return;
     const dt = Math.min(clock.getDelta(), 0.1);
+    adaptQuality(dt);
     p = lerp(p, target, 1 - Math.pow(0.0005, dt));   // smooth the scroll a little
     if (Math.abs(p - target) < 0.0001) p = target;
     update(p, clock.elapsedTime);
