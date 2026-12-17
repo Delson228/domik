@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/forms.html" import input, select, avatar %}
+{% block title %}Shopping{% endblock %}
+{% block content %}
+{% set to_buy = items | rejectattr('bought') | list %}
+{% set bought = items | selectattr('bought') | list %}
+<header class="page-head">
+  <div>
+    <p class="eyebrow">Never forget the milk</p>
+    <h1>Shopping list</h1>
+  </div>
+  <span class="big-count" aria-label="{{ to_buy|length }} items to buy">{{ to_buy|length }}<small>to buy</small></span>
+</header>
+
+<section class="card card-yellow">
+  <form method="post" action="{{ url_for('shopping.create') }}" class="quick-add" novalidate>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-grid three">
+      {{ input('name', 'Item', form, errors, placeholder='e.g. Oat milk', required=true, attrs='maxlength=80') }}
+      {{ input('quantity', 'How much', form, errors, placeholder='2 l', attrs='maxlength=20') }}
+      {{ select('member_id', 'Added by', form, errors, members | map('attr_pair', 'id', 'name') | list, empty_label='Someone') }}
+    </div>
+    <button class="btn btn-primary" type="submit">{{ icon('plus') }} Add to list</button>
+  </form>
+</section>
+
+{% macro item_row(item) %}
+<li class="shop-item {{ 'is-bought' if item.bought }}">
+  <form method="post" action="{{ url_for('shopping.toggle', item_id=item.id) }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="check" type="submit" aria-pressed="{{ 'true' if item.bought else 'false' }}"
+            aria-label="{{ 'Mark ' ~ item.name ~ ' as not bought' if item.bought else 'Mark ' ~ item.name ~ ' as bought' }}">
+      {% if item.bought %}{{ icon('check', 18) }}{% endif %}
+    </button>
+  </form>
+  <div class="shop-text">
+    <strong>{{ item.name }}</strong>{% if item.quantity %} <span class="qty">{{ item.quantity }}</span>{% endif %}
+  </div>
+  {% if item.added_by %}{{ avatar(item.added_by, 'xs') }}{% endif %}
+  <form method="post" action="{{ url_for('shopping.delete', item_id=item.id) }}" data-confirm="Remove {{ item.name }} from the list?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="icon-btn danger" type="submit" aria-label="Remove {{ item.name }}">{{ icon('trash', 18) }}</button>
+  </form>
+</li>
+{% endmacro %}
+
+<div class="shop-columns">
+  <section class="card">
+    <h2>To buy ({{ to_buy|length }})</h2>
+    {% if to_buy %}
+      <ul class="shop-list">{% for item in to_buy %}{{ item_row(item) }}{% endfor %}</ul>
+    {% else %}
+      <p class="muted">The list is empty. The fridge is full. Probably.</p>
+    {% endif %}
+  </section>
+  <section class="card card-dashed">
+    <div class="card-head">
+      <h2>In the basket ({{ bought|length }})</h2>
+      {% if bought %}
+      <form method="post" action="{{ url_for('shopping.clear_bought') }}" data-confirm="Clear all {{ bought|length }} bought items?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-small btn-ghost" type="submit">Clear</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if bought %}
+      <ul class="shop-list">{% for item in bought %}{{ item_row(item) }}{% endfor %}</ul>
+    {% else %}
+      <p class="muted">Tick items when they are in the basket.</p>
+    {% endif %}
+  </section>
+</div>
+{% endblock %}
