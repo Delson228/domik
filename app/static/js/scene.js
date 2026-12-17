@@ -1,7 +1,14 @@
 // Domik landing: a 3D family morning that plays as you scroll.
 // Everything is a pure function of the scroll position p (0..1):
 // scroll down and the story goes forward, scroll up and it plays backwards.
+// Models: Kenney "Mini Characters", "Cube Pets", "Furniture Kit", "Nature Kit" (CC0, kenney.nl).
 import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 
 const canvas = document.getElementById("scene");
 const story = document.getElementById("story");
@@ -10,22 +17,28 @@ const captions = [...document.querySelectorAll(".caption[data-from]")];
 const progressBar = document.querySelector(".story-progress span");
 const stats = JSON.parse(document.getElementById("landing-stats").textContent);
 const isSmall = window.matchMedia("(max-width: 700px)").matches;
+const MODELS = new URL("../models/", import.meta.url).href;
 
 // The "chaos" palette, same as the CSS
 const C = {
   lime: 0xc6ff00, pink: 0xff00a8, blue: 0x0011ff, orange: 0xff5e00, purple: 0x7b00ff,
-  cyan: 0x00ffd5, brown: 0x6b3e1f, yellow: 0xfff200, ink: 0x111111, paper: 0xfffdf2,
-  skin: 0xffc39a, skinDark: 0xc98a5a, white: 0xffffff,
+  cyan: 0x00ffd5, brown: 0x6b3e1f, yellow: 0xfff200, ink: 0x111111, paper: 0xfffdf2, white: 0xffffff,
 };
 
 // ---------- small math helpers ----------
 const clamp01 = (x) => Math.min(1, Math.max(0, x));
 const smooth = (a, b, x) => { const t = clamp01((x - a) / (b - a)); return t * t * (3 - 2 * t); };
 const lerp = (a, b, t) => a + (b - a) * t;
+const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
+function rng(seed) { // small seeded random, so the garden looks the same every visit
+  return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
 
 function startFallback() {
   document.body.classList.add("no-webgl");
-  captions.forEach((c) => c.style.setProperty("--o", 1));
+  loading.classList.add("hidden");
+  captions.forEach((c) => { c.style.opacity = 1; c.style.setProperty("--o", 1); });
 }
 
 let renderer;
@@ -34,290 +47,611 @@ try {
 } catch (err) {
   startFallback();
 }
-if (renderer) init();
 
-function init() {
+// ---------- model loading ----------
+const FILES = {
+  dad: "people/character-male-f", mom: "people/character-female-b",
+  boy: "people/character-male-a", girl: "people/character-female-c",
+  cat: "pets/animal-cat", dog: "pets/animal-dog",
+  table: "furniture/table", chair: "furniture/chairCushion", rug: "furniture/rugRectangle",
+  cabinet: "furniture/kitchenCabinet", upper: "furniture/kitchenCabinetUpper",
+  fridge: "furniture/kitchenFridgeLarge", machine: "furniture/kitchenCoffeeMachine",
+  toaster: "furniture/toaster", radio: "furniture/radio", lamp: "furniture/lampSquareCeiling",
+  plant: "furniture/pottedPlant", plantSmall: "furniture/plantSmall2", doormat: "furniture/rugDoormat",
+  books: "furniture/books", coatRack: "furniture/coatRackStanding",
+  treeA: "nature/tree_detailed", treeB: "nature/tree_oak", treeC: "nature/tree_default", treeD: "nature/tree_fat",
+  pineA: "nature/tree_pineRoundC", pineB: "nature/tree_pineRoundE", treeTall: "nature/tree_tall",
+  bush: "nature/plant_bush", bushBig: "nature/plant_bushLarge", bushDetail: "nature/plant_bushDetailed",
+  bushSmall: "nature/plant_bushSmall", grass: "nature/grass", grassBig: "nature/grass_large", leafs: "nature/grass_leafs",
+  flowerP: "nature/flower_purpleA", flowerR: "nature/flower_redA", flowerY: "nature/flower_yellowA", flowerY2: "nature/flower_yellowB",
+  rockA: "nature/rock_smallA", rockC: "nature/rock_smallC", stoneBig: "nature/stone_largeA",
+  pathStone: "nature/path_stone", fence: "nature/fence_simple", gate: "nature/fence_gate",
+  mushroom: "nature/mushroom_red", log: "nature/log",
+};
+
+async function loadModels() {
+  const loader = new GLTFLoader();
+  const names = Object.keys(FILES);
+  let done = 0;
+  const out = {};
+  await Promise.all(names.map(async (name) => {
+    out[name] = await loader.loadAsync(`${MODELS}${FILES[name]}.glb`);
+    done++;
+    loading.textContent = `Building the house… ${Math.round((done / names.length) * 100)}%`;
+  }));
+  return out;
+}
+
+async function init() {
+  const models = await loadModels();
+
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, isSmall ? 1.5 : 1.75));
-  renderer.shadowMap.enabled = !isSmall;
+  renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.95;
 
   const scene = new THREE.Scene();
-  const skyNight = new THREE.Color(C.purple);
-  const skyMorning = new THREE.Color(C.pink);
-  scene.background = skyNight.clone();
-  scene.fog = new THREE.Fog(C.purple, 30, 70);
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  scene.environmentIntensity = 0.35;
+  scene.fog = new THREE.Fog(0x2a0a55, 26, 75);
 
-  const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 200);
+  const camera = new THREE.PerspectiveCamera(45, 1, 0.05, 300);
   const world = new THREE.Group();
   scene.add(world);
 
-  // ---------- materials and builders ----------
-  const materials = new Map();
-  function mat(color, extra = {}) {
-    const key = color + JSON.stringify(extra);
-    if (!extra.transparent && materials.has(key)) return materials.get(key);
-    const m = new THREE.MeshToonMaterial({ color, ...extra });
-    if (!extra.transparent) materials.set(key, m);
-    return m;
+  // ---------- helpers ----------
+  const FLOOR = 0.1;          // top of the house floor
+  const FURN = 2.1;           // Kenney furniture is tiny: scale it to metres
+  function shadows(obj, cast = true, receive = true) {
+    obj.traverse((o) => { if (o.isMesh) { o.castShadow = cast; o.receiveShadow = receive; } });
+    return obj;
   }
-  function glow(color) { return new THREE.MeshBasicMaterial({ color }); }
-  function mesh(geometry, material, x = 0, y = 0, z = 0, parent = world) {
-    const m = new THREE.Mesh(geometry, material);
+  // Put a copy of a model on the ground, centred on (x, z), turned by rot
+  function place(name, { x = 0, y = 0, z = 0, rot = 0, s = FURN, parent = world, cast = true } = {}) {
+    const obj = models[name].scene.clone(true);
+    obj.scale.setScalar(s);
+    const box = new THREE.Box3().setFromObject(obj);
+    const c = box.getCenter(new THREE.Vector3());
+    obj.position.set(-c.x, -box.min.y, -c.z);
+    const wrap = new THREE.Group();
+    wrap.add(obj);
+    wrap.position.set(x, y, z);
+    wrap.rotation.y = rot;
+    wrap.userData.size = box.getSize(new THREE.Vector3());
+    parent.add(shadows(wrap, cast));
+    return wrap;
+  }
+  function std(color, extra = {}) { return new THREE.MeshStandardMaterial({ color, roughness: 0.85, ...extra }); }
+  function box(w, h, d, material, x, y, z, parent = world) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), material);
     m.position.set(x, y, z);
-    m.castShadow = true;
-    m.receiveShadow = true;
+    m.castShadow = m.receiveShadow = true;
     parent.add(m);
     return m;
   }
-  function box(w, h, d, color, x, y, z, parent) {
-    return mesh(new THREE.BoxGeometry(w, h, d), typeof color === "number" ? mat(color) : color, x, y, z, parent);
-  }
-
-  // ---------- lights ----------
-  const hemi = new THREE.HemisphereLight(C.cyan, C.brown, 1.3);
-  scene.add(hemi);
-  const sun = new THREE.DirectionalLight(C.yellow, 1.2);
-  sun.position.set(9, 14, 8);
-  sun.castShadow = true;
-  sun.shadow.mapSize.set(1024, 1024);
-  Object.assign(sun.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 50 });
-  scene.add(sun);
-  const lamp = new THREE.PointLight(C.orange, 0, 9, 1.4);
-  lamp.position.set(0.6, 2.2, 0.5);
-  world.add(lamp);
-
-  // ---------- outside ----------
-  const ground = mesh(new THREE.CircleGeometry(45, 48), mat(C.lime), 0, 0, 0);
-  ground.rotation.x = -Math.PI / 2;
-  ground.castShadow = false;
-  box(1.2, 0.04, 6, C.pink, -1.6, 0.02, 5.5); // path to the door
-
-  const starGeo = new THREE.BufferGeometry();
-  const starPos = [];
-  for (let i = 0; i < 350; i++) {
-    const a = Math.random() * Math.PI * 2, r = 30 + Math.random() * 25;
-    starPos.push(Math.cos(a) * r, 8 + Math.random() * 30, Math.sin(a) * r);
-  }
-  starGeo.setAttribute("position", new THREE.Float32BufferAttribute(starPos, 3));
-  const starMat = new THREE.PointsMaterial({ color: C.yellow, size: 0.35, transparent: true });
-  scene.add(new THREE.Points(starGeo, starMat));
-  const sunBall = mesh(new THREE.SphereGeometry(3, 24, 16), glow(C.orange), -20, -2, -30, scene);
-
-  function tree(x, z, s, color) {
-    box(0.35 * s, 1.4 * s, 0.35 * s, C.brown, x, 0.7 * s, z);
-    const crown = mesh(new THREE.IcosahedronGeometry(1.1 * s, 0), mat(color), x, 2 * s, z);
-    crown.rotation.set(Math.random(), Math.random(), 0);
-  }
-  [[-7, -3, 1.2, C.cyan], [-6, 4, 0.9, C.pink], [7, -4, 1.4, C.blue], [6.5, 3.5, 1, C.orange],
-   [-3, -8, 1.3, C.yellow], [4, -8, 1.1, C.cyan], [-9.5, 0.5, 1, C.blue], [9.5, 0, 0.8, C.pink]]
-    .forEach(([x, z, s, c]) => tree(x, z, s, c));
-
-  // ---------- the house ----------
-  const floorTex = (() => {
+  function canvasTexture(w, h, draw, repeat) {
     const c = document.createElement("canvas");
-    c.width = c.height = 128;
-    const g = c.getContext("2d");
-    for (let i = 0; i < 8; i++) for (let j = 0; j < 8; j++) {
-      g.fillStyle = (i + j) % 2 ? "#ff5e00" : "#fff200";
-      g.fillRect(i * 16, j * 16, 16, 16);
-    }
+    c.width = w; c.height = h;
+    draw(c.getContext("2d"), w, h);
     const t = new THREE.CanvasTexture(c);
     t.colorSpace = THREE.SRGBColorSpace;
-    t.magFilter = THREE.NearestFilter;
-    t.wrapS = t.wrapT = THREE.RepeatWrapping;
-    t.repeat.set(3, 2.5);
+    t.anisotropy = 4;
+    if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(...repeat); }
     return t;
-  })();
-  box(6, 0.2, 5, new THREE.MeshToonMaterial({ map: floorTex }), 0, 0, 0);
-  box(6, 3, 0.2, C.pink, 0, 1.6, -2.5);           // back wall
-  box(0.2, 3, 5, C.cyan, -3, 1.6, 0);             // left wall
-  box(0.2, 3, 5, C.cyan, 3, 1.6, 0);              // right wall
-  box(0.26, 1.1, 1.4, glow(C.yellow), 3, 1.8, 0.6);  // side window
-  box(0.26, 1.1, 1.4, glow(C.yellow), -3, 1.8, 0.8);
+  }
 
-  // Front wall fades away when the camera walks in
+  // ---------- sky: gradient dome, twinkling stars, moon and sun ----------
+  const skyUniforms = {
+    top: { value: new THREE.Color(0x07021f) }, mid: { value: new THREE.Color(0x2a0a55) }, bottom: { value: new THREE.Color(0x5b1170) },
+  };
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(140, 32, 16), new THREE.ShaderMaterial({
+    side: THREE.BackSide, depthWrite: false, fog: false, uniforms: skyUniforms,
+    vertexShader: "varying vec3 vP; void main(){ vP = normalize(position); gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }",
+    fragmentShader: `uniform vec3 top; uniform vec3 mid; uniform vec3 bottom; varying vec3 vP;
+      void main(){ float h = vP.y; vec3 c = h > 0.12 ? mix(mid, top, smoothstep(0.12, 0.75, h)) : mix(bottom, mid, smoothstep(-0.1, 0.12, h));
+      gl_FragColor = vec4(c, 1.0); }`,
+  }));
+  scene.add(sky);
+  const NIGHT = { top: new THREE.Color(0x07021f), mid: new THREE.Color(0x2a0a55), bottom: new THREE.Color(0x5b1170) };
+  const DAWN = { top: new THREE.Color(0x3b1ea8), mid: new THREE.Color(0xff4fa8), bottom: new THREE.Color(0xffa24a) };
+
+  const starCount = isSmall ? 700 : 1400;
+  const starGeo = new THREE.BufferGeometry();
+  const sp = [], ss = [], sph = [];
+  const r1 = rng(7);
+  for (let i = 0; i < starCount; i++) {
+    const a = r1() * Math.PI * 2, y = 0.08 + Math.pow(r1(), 0.8) * 0.92, r = Math.sqrt(1 - y * y);
+    sp.push(Math.cos(a) * r * 120, y * 120, Math.sin(a) * r * 120);
+    ss.push(r1() < 0.06 ? 3 + r1() * 3 : 0.8 + r1() * 1.6);
+    sph.push(r1() * 6.28);
+  }
+  starGeo.setAttribute("position", new THREE.Float32BufferAttribute(sp, 3));
+  starGeo.setAttribute("size", new THREE.Float32BufferAttribute(ss, 1));
+  starGeo.setAttribute("phase", new THREE.Float32BufferAttribute(sph, 1));
+  const starUniforms = { time: { value: 0 }, opacity: { value: 1 }, pr: { value: renderer.getPixelRatio() } };
+  const stars = new THREE.Points(starGeo, new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending, uniforms: starUniforms,
+    vertexShader: `attribute float size; attribute float phase; uniform float time; uniform float pr; varying float vT;
+      void main(){ vT = 0.55 + 0.45 * sin(time * (1.5 + phase * 0.4) + phase * 10.0);
+      gl_PointSize = size * pr * (0.7 + 0.5 * vT) * 1.6; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+    fragmentShader: `uniform float opacity; varying float vT;
+      void main(){ vec2 d = gl_PointCoord - 0.5; float r = length(d);
+      float core = smoothstep(0.5, 0.0, r); float cross = max(0.0, 1.0 - abs(d.x) * 14.0) * max(0.0, 1.0 - abs(d.y) * 2.2)
+        + max(0.0, 1.0 - abs(d.y) * 14.0) * max(0.0, 1.0 - abs(d.x) * 2.2);
+      float a = (pow(core, 3.0) + cross * 0.35 * vT) * opacity * vT;
+      gl_FragColor = vec4(mix(vec3(1.0, 0.95, 0.75), vec3(0.75, 0.9, 1.0), vT), a); }`,
+  }));
+  scene.add(stars);
+
+  const glowTex = canvasTexture(128, 128, (g, w) => {
+    const gr = g.createRadialGradient(w / 2, w / 2, 0, w / 2, w / 2, w / 2);
+    gr.addColorStop(0, "rgba(255,255,255,1)"); gr.addColorStop(0.25, "rgba(255,255,255,0.45)"); gr.addColorStop(1, "rgba(255,255,255,0)");
+    g.fillStyle = gr; g.fillRect(0, 0, w, w);
+  });
+  const moon = new THREE.Group();
+  moon.add(new THREE.Mesh(new THREE.SphereGeometry(2.2, 32, 16), new THREE.MeshBasicMaterial({ color: 0xfff6d8, fog: false })));
+  const moonHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xb9a4ff, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+  moonHalo.scale.setScalar(16);
+  moon.add(moonHalo);
+  moon.position.set(-38, 34, -70);
+  scene.add(moon);
+  const sunBall = new THREE.Group();
+  sunBall.add(new THREE.Mesh(new THREE.SphereGeometry(4, 32, 16), new THREE.MeshBasicMaterial({ color: 0xffd27a, fog: false })));
+  const sunHalo = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xff7a2a, transparent: true, depthWrite: false, fog: false, blending: THREE.AdditiveBlending }));
+  sunHalo.scale.setScalar(34);
+  sunBall.add(sunHalo);
+  scene.add(sunBall);
+
+  // ---------- lights ----------
+  const hemi = new THREE.HemisphereLight(0x8f7bff, 0x2b1640, 0.9);
+  scene.add(hemi);
+  const sun = new THREE.DirectionalLight(0xbfc8ff, 1.0);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(isSmall ? 1024 : 2048, isSmall ? 1024 : 2048);
+  sun.shadow.bias = -0.0004;
+  sun.shadow.normalBias = 0.03;
+  sun.shadow.radius = 4;
+  Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16, near: 1, far: 80 });
+  scene.add(sun, sun.target);
+  const MOON_COL = new THREE.Color(0xa8b4ff), SUN_COL = new THREE.Color(0xffc58a);
+  const NIGHT_GRASS = new THREE.Color(0x5a6a9a), DAY_GRASS = new THREE.Color(0xffffff);
+  const lamp = new THREE.PointLight(0xffb066, 0, 7, 1.6);
+  lamp.position.set(0.6, 2.45, 0.5);
+  world.add(lamp);
+  const kitchenGlow = new THREE.PointLight(0xffd9a0, 0, 4, 2);
+  kitchenGlow.position.set(-1.55, 1.9, -1.2);
+  world.add(kitchenGlow);
+
+  // ---------- garden ----------
+  const grassTex = canvasTexture(512, 512, (g, w, h) => {
+    g.fillStyle = "#5fbf2a"; g.fillRect(0, 0, w, h);
+    const r = rng(3);
+    for (let i = 0; i < 2600; i++) {
+      const v = r();
+      g.fillStyle = v < 0.5 ? `rgba(40,120,20,${0.25 + r() * 0.3})` : `rgba(198,255,0,${0.12 + r() * 0.25})`;
+      const x = r() * w, y = r() * h, s = 2 + r() * 7;
+      g.beginPath(); g.ellipse(x, y, s, s * 0.6, r() * 3, 0, 7); g.fill();
+    }
+  }, [14, 14]);
+  const ground = new THREE.Mesh(new THREE.CircleGeometry(70, 64), std(0xffffff, { map: grassTex, roughness: 1 }));
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  world.add(ground);
+
+  const DOOR_X = -1.6;
+  // stone path from the gate to the door
+  for (let i = 0, z = 3.0; z < 10.6; i++, z += 0.78) {
+    place("pathStone", { x: DOOR_X + Math.sin(i * 1.7) * 0.06, z, rot: (i % 2) * Math.PI + Math.sin(i) * 0.08, s: 1.35, cast: false });
+  }
+  place("doormat", { x: DOOR_X, z: 2.85, y: 0.01, rot: 0, s: FURN, cast: false });
+  // fence with a gate
+  for (let x = -9.5; x <= 7.5; x += 1.3) {
+    if (Math.abs(x - DOOR_X) < 0.8) continue;
+    place("fence", { x, z: 11.1, s: 1.3 });
+  }
+  const gate = place("gate", { x: DOOR_X, z: 11.1, s: 1.3 });
+
+  // trees (hand placed so they frame the house, not hide it)
+  const TREES = [
+    ["treeA", -7.5, -3.5, 3.4], ["pineA", -9.5, 1.5, 3.2], ["treeB", -6.8, 5.5, 3.0], ["treeD", 7.2, -4.2, 3.2],
+    ["pineB", 9.5, 0.5, 3.6], ["treeTall", 7.4, 5.2, 2.8], ["treeA", -3.5, -8.5, 3.8], ["treeC", 3.5, -8.0, 3.4],
+    ["pineA", 0.5, -11, 4.2], ["treeB", -11.5, -6, 3.6], ["pineB", 12, -6.5, 3.8], ["treeD", -13, 6.5, 3.4],
+    ["treeA", 14, 7, 3.2], ["pineA", -16, -1, 4.4], ["treeC", 16.5, 1.5, 3.8], ["treeTall", -5, 14.5, 3],
+    ["pineB", -10, 12.5, 3.6], ["treeB", 13, 12.5, 3.2], ["pineA", 20, -12, 5], ["pineB", -20, -12, 5], ["treeA", 0, -18, 5],
+  ];
+  const r2 = rng(11);
+  for (const [name, x, z, s] of TREES) place(name, { x, z, s, rot: r2() * 6.28 });
+  // bushes, flowers, grass and stones, scattered but kept off the house, the path and the camera's view
+  const SMALL = [["bush", 1.6], ["bushBig", 1.5], ["bushDetail", 1.6], ["bushSmall", 1.6], ["grass", 1.6], ["grassBig", 1.5],
+    ["leafs", 1.6], ["flowerP", 1.8], ["flowerR", 1.8], ["flowerY", 1.8], ["flowerY2", 1.8], ["rockA", 1.6], ["rockC", 1.6], ["mushroom", 1.8]];
+  for (let i = 0; i < (isSmall ? 70 : 140); i++) {
+    const a = r2() * Math.PI * 2, d = 3.6 + Math.pow(r2(), 0.7) * 16;
+    const x = Math.cos(a) * d, z = Math.sin(a) * d;
+    if (Math.abs(x) < 3.8 && Math.abs(z) < 3.4) continue;                 // house
+    if (Math.abs(x - DOOR_X) < 1.1 && z > 2 && z < 12) continue;           // path
+    const [name, s] = SMALL[Math.floor(r2() * SMALL.length)];
+    place(name, { x, z, s: s * (0.8 + r2() * 0.5), rot: r2() * 6.28 });
+  }
+  // flower beds along the path
+  for (let z = 4; z < 10.5; z += 0.9) {
+    place(["flowerP", "flowerR", "flowerY", "flowerY2"][Math.floor(r2() * 4)], { x: DOOR_X - 1.0 - r2() * 0.3, z: z + r2() * 0.3, s: 1.7 });
+    place(["flowerP", "flowerR", "flowerY", "grass"][Math.floor(r2() * 4)], { x: DOOR_X + 1.0 + r2() * 0.3, z: z + r2() * 0.3, s: 1.7 });
+  }
+  place("stoneBig", { x: 4.6, z: 4.2, s: 1.6, rot: 1 });
+  place("log", { x: -5.2, z: 3.2, s: 1.8, rot: 0.6 });
+
+  // ---------- the house ----------
+  const woodTex = canvasTexture(512, 512, (g, w, h) => {
+    const r = rng(5);
+    for (let i = 0; i < 8; i++) {
+      const y = (i * h) / 8;
+      g.fillStyle = `hsl(${24 + r() * 8}, ${55 + r() * 10}%, ${42 + r() * 10}%)`;
+      g.fillRect(0, y, w, h / 8);
+      g.strokeStyle = "rgba(40,15,0,0.25)";
+      for (let k = 0; k < 6; k++) { g.beginPath(); g.moveTo(0, y + r() * h / 8); g.bezierCurveTo(w / 3, y + r() * h / 8, w / 1.5, y + r() * h / 8, w, y + r() * h / 8); g.stroke(); }
+      g.fillStyle = "rgba(30,10,0,0.55)"; g.fillRect(0, y, w, 3);
+      g.fillRect(r() * w, y, 3, h / 8);
+    }
+  }, [2, 2]);
+  box(6, 0.2, 5, std(0xffffff, { map: woodTex, roughness: 0.6 }), 0, 0, 0);
+  const wallPink = std(C.pink, { roughness: 0.9 }), wallCyan = std(C.cyan, { roughness: 0.9 }), trim = std(C.paper, { roughness: 0.6 });
+  box(6, 3, 0.2, wallPink, 0, 1.6, -2.5);
+  box(0.2, 3, 5, wallCyan, -3, 1.6, 0);
+  box(0.2, 3, 5, wallCyan, 3, 1.6, 0);
+  // baseboards and a little shelf
+  box(5.8, 0.12, 0.04, trim, 0, 0.16, -2.39);
+  box(0.04, 0.12, 4.8, trim, -2.89, 0.16, 0);
+  box(0.04, 0.12, 4.8, trim, 2.89, 0.16, 0);
+  // windows: they glow at night
+  const windowMat = new THREE.MeshStandardMaterial({ color: 0x1a1030, emissive: 0xffc861, emissiveIntensity: 2.2, roughness: 0.2 });
+  function windowOn(x, y, z, w, h, side) {
+    const g = new THREE.Group();
+    g.position.set(x, y, z);
+    if (side) g.rotation.y = Math.PI / 2;
+    box(w, h, 0.26, windowMat, 0, 0, 0, g).castShadow = false;
+    box(w + 0.14, 0.08, 0.3, trim, 0, h / 2, 0, g);
+    box(w + 0.14, 0.08, 0.36, trim, 0, -h / 2, 0.02, g);
+    box(0.07, h, 0.3, trim, -w / 2, 0, 0, g);
+    box(0.07, h, 0.3, trim, w / 2, 0, 0, g);
+    box(0.05, h, 0.28, trim, 0, 0, 0, g);
+    world.add(g);
+    return g;
+  }
+  windowOn(3, 1.85, 0.7, 1.4, 1.0, true);
+  windowOn(-3, 1.85, 0.4, 1.4, 1.0, true);
+  // wall art: three frames with the palette colours
+  [[1.7, C.blue], [2.3, C.lime], [1.95, C.orange]].forEach(([x, col], i) => {
+    box(0.42, 0.42 + i * 0.1, 0.04, std(col, { roughness: 0.5 }), x + i * 0.12, 2.05 - i * 0.05 + (i === 2 ? -0.5 : 0), -2.38);
+  });
+
+  // front wall: has a door opening and fades away when we walk in
   const front = new THREE.Group();
   world.add(front);
   const frontMats = [];
-  function frontPart(w, h, d, color, x, y, z, isGlow = false) {
-    const m = isGlow ? new THREE.MeshBasicMaterial({ color, transparent: true })
-      : new THREE.MeshToonMaterial({ color, transparent: true });
-    frontMats.push(m);
-    return box(w, h, d, m, x, y, z, front);
+  function frontMat(color, extra) { const m = std(color, { transparent: true, ...extra }); frontMats.push(m); return m; }
+  const blueWall = frontMat(C.blue), frontTrim = frontMat(C.paper, { roughness: 0.6 });
+  const frontGlass = frontMat(0x1a1030, { emissive: 0xffc861, emissiveIntensity: 2.2, roughness: 0.2 });
+  box(0.9, 3, 0.2, blueWall, -2.55, 1.6, 2.5, front);
+  box(4.1, 3, 0.2, blueWall, 0.95, 1.6, 2.5, front);
+  box(1.0, 1.0, 0.2, blueWall, DOOR_X, 2.6, 2.5, front);
+  for (const x of [0.25, 1.75]) {
+    box(1.2, 0.9, 0.26, frontGlass, x, 1.9, 2.5, front).castShadow = false;
+    box(1.32, 0.08, 0.32, frontTrim, x, 2.37, 2.5, front);
+    box(1.32, 0.08, 0.38, frontTrim, x, 1.43, 2.52, front);
+    box(0.05, 0.9, 0.3, frontTrim, x, 1.9, 2.5, front);
   }
-  frontPart(6, 3, 0.2, C.blue, 0, 1.6, 2.5);
-  frontPart(1.0, 1.9, 0.26, C.brown, -1.6, 1.05, 2.5);
-  frontPart(1.3, 0.9, 0.26, C.yellow, 0.4, 1.9, 2.5, true);
-  frontPart(1.3, 0.9, 0.26, C.yellow, 2.0, 1.9, 2.5, true);
-  frontPart(0.12, 0.12, 0.1, C.yellow, -1.25, 1.0, 2.65); // door knob
+  const doorPivot = new THREE.Group();
+  doorPivot.position.set(DOOR_X - 0.5, 0.1, 2.5);
+  front.add(doorPivot);
+  const doorMat = frontMat(C.orange, { roughness: 0.55 });
+  box(1.0, 2.0, 0.1, doorMat, 0.5, 1.0, 0, doorPivot);
+  box(0.08, 0.08, 0.14, frontMat(C.yellow, { metalness: 0.8, roughness: 0.25 }), 0.86, 1.0, 0.06, doorPivot);
+  box(0.6, 0.6, 0.11, frontMat(C.purple), 0.5, 1.45, 0.01, doorPivot);
 
-  // Roof: a 4-sided cone. It lifts off at the end so the camera can look down.
+  // roof: lifts off at the end so the camera can look down at the table
   const roof = new THREE.Group();
   world.add(roof);
-  const roofMat = new THREE.MeshToonMaterial({ color: C.orange, transparent: true });
-  const roofMesh = mesh(new THREE.ConeGeometry(4.9, 2.4, 4), roofMat, 0, 4.3, 0, roof);
+  const roofMat = std(C.orange, { transparent: true, roughness: 0.7 });
+  const roofMesh = new THREE.Mesh(new THREE.ConeGeometry(4.9, 2.4, 4), roofMat);
+  roofMesh.position.y = 4.3;
   roofMesh.rotation.y = Math.PI / 4;
   roofMesh.scale.z = 0.85;
-  roofMesh.castShadow = false;
-  const chimneyMat = new THREE.MeshToonMaterial({ color: C.brown, transparent: true });
+  roofMesh.castShadow = true;
+  roof.add(roofMesh);
+  const chimneyMat = std(C.brown, { transparent: true });
   box(0.6, 1.4, 0.6, chimneyMat, 1.7, 4.6, -0.9, roof);
+  const ceilingMat = std(C.paper, { transparent: true, side: THREE.DoubleSide });
+  box(6, 0.06, 5, ceilingMat, 0, 3.12, 0, roof).castShadow = false;
 
   // ---------- kitchen ----------
-  box(2.6, 0.9, 0.7, C.blue, -1.5, 0.55, -2.05);      // counter
-  box(2.7, 0.08, 0.8, C.yellow, -1.5, 1.04, -2.05);   // counter top
-  box(2.6, 0.7, 0.4, C.lime, -1.5, 2.4, -2.2);        // cabinets
-  box(0.8, 2.0, 0.7, C.paper, 0.8, 1.1, -2.05);       // fridge
-  box(0.06, 0.5, 0.06, C.ink, 0.5, 1.5, -1.68);
-  // coffee machine
-  box(0.45, 0.6, 0.4, C.ink, -1.9, 1.38, -2.15);
-  box(0.52, 0.12, 0.46, C.pink, -1.9, 1.72, -2.15);
-  box(0.1, 0.08, 0.12, C.ink, -1.9, 1.52, -1.92);
-  const button = mesh(new THREE.SphereGeometry(0.04, 10, 8), glow(C.cyan), -1.75, 1.58, -1.94);
-  // the cup on the counter, coffee inside grows while brewing
-  const cupGeo = new THREE.CylinderGeometry(0.08, 0.065, 0.16, 16, 1, true);
-  const cupMat = new THREE.MeshToonMaterial({ color: C.white, side: THREE.DoubleSide });
-  const counterCup = mesh(cupGeo, cupMat, -1.9, 1.16, -1.9);
-  const coffee = mesh(new THREE.CylinderGeometry(0.072, 0.062, 0.14, 16), mat(C.brown), -1.9, 1.1, -1.9);
-  const stream = mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.24, 6), mat(C.brown), -1.9, 1.38, -1.91);
-  const steam = [];
-  for (let i = 0; i < 10; i++) {
-    const puff = mesh(new THREE.SphereGeometry(0.035, 8, 6),
-      new THREE.MeshBasicMaterial({ color: C.white, transparent: true }), 0, 0, 0);
-    puff.castShadow = false;
-    steam.push(puff);
+  const BACK = -2.4;
+  const cabinetDepth = 0.45 * FURN;
+  const COUNTER_TOP = FLOOR + 0.45 * FURN;
+  for (const x of [-2.45, -1.55, -0.65]) {
+    place("cabinet", { x, z: BACK + cabinetDepth / 2, y: FLOOR });
+    place("upper", { x, z: BACK + 0.24, y: 1.75 });
   }
+  place("fridge", { x: 0.5, z: BACK + 0.45, y: FLOOR });
+  const MACHINE = new THREE.Vector3(-1.55, COUNTER_TOP, BACK + 0.42);
+  const machine = place("machine", { x: MACHINE.x, z: MACHINE.z, y: COUNTER_TOP });
+  place("toaster", { x: -2.5, z: BACK + 0.45, y: COUNTER_TOP });
+  place("radio", { x: -0.6, z: BACK + 0.35, y: COUNTER_TOP, rot: 0.2 });
+  place("plantSmall", { x: -0.95, z: BACK + 0.3, y: COUNTER_TOP });
+  place("plant", { x: -2.5, z: 1.95, y: FLOOR });
+  place("coatRack", { x: 2.6, z: 2.05, y: FLOOR });
+  place("books", { x: 2.6, z: -2.1, y: FLOOR, rot: 0.4 });
+  const machineSize = machine.userData.size;
+  // the power light on the machine
+  const powerLed = new THREE.Mesh(new THREE.SphereGeometry(0.025, 12, 8), new THREE.MeshBasicMaterial({ color: 0x33ff88, toneMapped: false }));
+  powerLed.position.set(MACHINE.x + machineSize.x * 0.32, COUNTER_TOP + machineSize.y * 0.78, MACHINE.z + machineSize.z / 2 + 0.005);
+  world.add(powerLed);
 
-  // ---------- dining table ----------
-  box(3.6, 0.02, 2.3, C.purple, 0.6, 0.115, 0.5);      // rug
-  box(2.6, 0.1, 1.2, C.orange, 0.6, 0.9, 0.5);         // table top
-  for (const [dx, dz] of [[-1.2, -0.5], [1.2, -0.5], [-1.2, 0.5], [1.2, 0.5]]) {
-    box(0.1, 0.75, 0.1, C.ink, 0.6 + dx, 0.47, 0.5 + dz);
-  }
-  function chair(x, z, rotY, color) {
+  // ---------- the coffee: mug, pour, crema, ripples, drops, steam ----------
+  // the machine model comes with its own little mug: hide it and put our detailed mug in its place
+  const builtInMug = machine.getObjectByName("mug");
+  machine.updateMatrixWorld(true);
+  const CUP = builtInMug ? builtInMug.getWorldPosition(new THREE.Vector3()) : new THREE.Vector3(MACHINE.x, COUNTER_TOP + 0.02, MACHINE.z + machineSize.z * 0.32);
+  if (builtInMug) builtInMug.visible = false;
+  const SPOUT_Y = COUNTER_TOP + machineSize.y * 0.62;
+  const ceramic = new THREE.MeshPhysicalMaterial({ color: 0xfff7ee, roughness: 0.25, clearcoat: 1, clearcoatRoughness: 0.1 });
+  function makeMug() {
     const g = new THREE.Group();
-    g.position.set(x, 0.1, z);
-    g.rotation.y = rotY;
-    world.add(g);
-    box(0.5, 0.08, 0.5, color, 0, 0.45, 0, g);
-    box(0.5, 0.6, 0.08, color, 0, 0.78, -0.24, g);
-    for (const [dx, dz] of [[-0.2, -0.2], [0.2, -0.2], [-0.2, 0.2], [0.2, 0.2]]) box(0.06, 0.45, 0.06, C.ink, dx, 0.22, dz, g);
+    const pts = [[0, 0], [0.052, 0], [0.058, 0.006], [0.062, 0.06], [0.064, 0.118], [0.058, 0.118], [0.056, 0.062], [0.05, 0.012], [0, 0.012]]
+      .map(([x, y]) => new THREE.Vector2(x, y));
+    const body = new THREE.Mesh(new THREE.LatheGeometry(pts, 40), ceramic);
+    const handle = new THREE.Mesh(new THREE.TorusGeometry(0.03, 0.009, 10, 24, Math.PI * 1.25), ceramic);
+    handle.position.set(0.066, 0.062, 0);
+    handle.rotation.z = -Math.PI * 0.62;
+    const stripe = new THREE.Mesh(new THREE.CylinderGeometry(0.0635, 0.0625, 0.018, 40, 1, true), std(C.pink, { roughness: 0.4 }));
+    stripe.position.y = 0.092;
+    g.add(body, handle, stripe);
+    shadows(g);
+    return g;
   }
+  const cremaTex = canvasTexture(256, 256, (g, w) => {
+    const c = w / 2;
+    const gr = g.createRadialGradient(c, c, 0, c, c, c);
+    gr.addColorStop(0, "#8a4a1c"); gr.addColorStop(0.55, "#c07a3a"); gr.addColorStop(0.85, "#d8a066"); gr.addColorStop(1, "#5a2a0c");
+    g.fillStyle = gr; g.fillRect(0, 0, w, w);
+    const r = rng(9);
+    for (let i = 0; i < 900; i++) { // tiny bubbles
+      const a = r() * 6.28, d = Math.sqrt(r()) * c * 0.95;
+      g.fillStyle = `rgba(255,${220 + r() * 30},${170 + r() * 40},${0.12 + r() * 0.25})`;
+      g.beginPath(); g.arc(c + Math.cos(a) * d, c + Math.sin(a) * d, 0.6 + r() * 2.2, 0, 7); g.fill();
+    }
+    g.strokeStyle = "rgba(255,230,190,0.35)"; g.lineWidth = 3;
+    for (let k = 0; k < 4; k++) { g.beginPath(); for (let a = 0; a < 9; a += 0.05) { const d = a * 10 + k * 6; g.lineTo(c + Math.cos(a + k * 1.6) * d, c + Math.sin(a + k * 1.6) * d); } g.stroke(); }
+  });
+  const coffeeMat = new THREE.MeshPhysicalMaterial({ color: 0x2a1206, roughness: 0.15, clearcoat: 1, clearcoatRoughness: 0.05 });
+  const cremaMat = new THREE.MeshPhysicalMaterial({ map: cremaTex, roughness: 0.45, clearcoat: 0.6, transparent: true });
+
+  const counterMug = makeMug();
+  counterMug.position.copy(CUP);
+  world.add(counterMug);
+  const liquid = new THREE.Group();
+  liquid.position.set(CUP.x, CUP.y + 0.012, CUP.z);
+  world.add(liquid);
+  const liquidBody = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.05, 1, 32), coffeeMat);
+  liquidBody.position.y = 0.5;
+  const liquidWrap = new THREE.Group();
+  liquidWrap.add(liquidBody);
+  liquid.add(liquidWrap);
+  const crema = new THREE.Mesh(new THREE.CircleGeometry(0.0565, 40), cremaMat);
+  crema.rotation.x = -Math.PI / 2;
+  liquid.add(crema);
+
+  // two thin streams from the spout, rebuilt every frame so they wobble
+  const streamMat = new THREE.MeshPhysicalMaterial({ color: 0x6a3510, roughness: 0.05, clearcoat: 1, transparent: true, opacity: 0.92, emissive: 0x2a0e00 });
+  const streams = [0, 1].map(() => { const m = new THREE.Mesh(new THREE.BufferGeometry(), streamMat); world.add(m); return m; });
+  function buildStream(mesh, offsetX, top, bottom, strength, time) {
+    const pts = [];
+    for (let i = 0; i <= 12; i++) {
+      const k = i / 12;
+      const wob = Math.sin(time * 18 + k * 9 + offsetX * 80) * 0.0016 * k;
+      pts.push(new THREE.Vector3(CUP.x + offsetX * (1 - k * 0.55) + wob, lerp(top, bottom, k), CUP.z + 0.004 + wob * 0.6));
+    }
+    mesh.geometry.dispose();
+    const radius = 0.0022 * strength + 0.0004;
+    mesh.geometry = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, radius, 8, false);
+  }
+  const ripples = [0, 1, 2].map(() => {
+    const m = new THREE.Mesh(new THREE.RingGeometry(0.6, 1, 32), new THREE.MeshBasicMaterial({ color: 0xffe0b0, transparent: true, depthWrite: false }));
+    m.rotation.x = -Math.PI / 2;
+    world.add(m);
+    return m;
+  });
+  const drops = Array.from({ length: 14 }, (_, i) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.0045, 8, 6), streamMat);
+    m.userData = { a: (i / 14) * Math.PI * 2 + i * 0.3, v: 0.25 + (i % 5) * 0.06, off: (i * 0.137) % 1 };
+    world.add(m);
+    return m;
+  });
+  const steamTex = canvasTexture(128, 128, (g, w) => {
+    const r = rng(21);
+    for (let i = 0; i < 14; i++) {
+      const x = w / 2 + (r() - 0.5) * w * 0.4, y = w / 2 + (r() - 0.5) * w * 0.4, rad = w * (0.15 + r() * 0.2);
+      const gr = g.createRadialGradient(x, y, 0, x, y, rad);
+      gr.addColorStop(0, "rgba(255,255,255,0.35)"); gr.addColorStop(1, "rgba(255,255,255,0)");
+      g.fillStyle = gr; g.fillRect(0, 0, w, w);
+    }
+  });
+  const steam = Array.from({ length: 16 }, (_, i) => {
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: steamTex, transparent: true, depthWrite: false, opacity: 0 }));
+    s.userData.off = i / 16;
+    s.material.rotation = i;
+    world.add(s);
+    return s;
+  });
+  const handMug = makeMug();
+  const handLiquid = new THREE.Mesh(new THREE.CircleGeometry(0.0565, 40), cremaMat);
+  handLiquid.rotation.x = -Math.PI / 2;
+  handLiquid.position.y = 0.1;
+  handMug.add(handLiquid);
+  world.add(handMug);
+  const tableMug = makeMug();
+  const tableLiquid = handLiquid.clone();
+  tableMug.add(tableLiquid);
+  world.add(tableMug);
+
+  // ---------- dining area ----------
+  const TABLE = new THREE.Vector3(0.6, FLOOR, 0.5);
+  place("rug", { x: TABLE.x, z: TABLE.z, y: FLOOR + 0.002, cast: false, s: FURN * 1.05 });
+  const table = place("table", { x: TABLE.x, z: TABLE.z, y: FLOOR });
+  const TABLE_TOP = FLOOR + table.userData.size.y;
+  tableMug.position.set(TABLE.x + 0.62, TABLE_TOP, TABLE.z + 0.05);
+  // breakfast on the table
+  const plateMat = new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.3, clearcoat: 0.8 });
+  const fruitCols = [C.orange, C.lime, C.pink, C.yellow];
+  [[-0.05, 0.25], [0.95, 0.25], [-0.0, 0.75], [0.25, 0.5]].forEach(([dx, dz], i) => {
+    const plate = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.11, 0.02, 32), plateMat);
+    plate.position.set(TABLE.x - 0.6 + dx + 0.45, TABLE_TOP + 0.01, TABLE.z - 0.5 + dz);
+    if (i === 3) { plate.scale.setScalar(1.5); }
+    shadows(plate);
+    world.add(plate);
+    if (i === 3) for (let k = 0; k < 5; k++) {
+      const fruit = new THREE.Mesh(new THREE.SphereGeometry(0.05, 16, 12), std(fruitCols[k % 4], { roughness: 0.4 }));
+      fruit.position.set(plate.position.x + Math.cos(k * 1.3) * 0.09, TABLE_TOP + 0.06 + (k === 4 ? 0.05 : 0), plate.position.z + Math.sin(k * 1.3) * 0.09);
+      shadows(fruit);
+      world.add(fruit);
+    }
+  });
+  // seats: [x, z, facing]
   const SEATS = {
-    mom: [0.0, -0.4, 0], tim: [1.2, -0.4, 0], sofia: [-0.95, 0.5, Math.PI / 2], dad: [2.15, 0.5, -Math.PI / 2],
+    mom: [0.15, -0.2, 0], boy: [1.05, -0.2, 0], girl: [-0.55, 0.5, Math.PI / 2], dad: [1.75, 0.5, -Math.PI / 2],
   };
-  chair(...SEATS.mom, C.cyan);
-  chair(...SEATS.tim, C.lime);
-  chair(...SEATS.sofia, C.yellow);
-  chair(...SEATS.dad, C.pink);
-  // lamp above the table
-  // (the lamp hangs from the roof, so it flies away with it at the end)
-  box(0.03, 0.7, 0.03, C.ink, 0.6, 2.75, 0.5, roof);
-  const shade = mesh(new THREE.ConeGeometry(0.4, 0.35, 20, 1, true), new THREE.MeshToonMaterial({ color: C.pink, side: THREE.DoubleSide }), 0.6, 2.3, 0.5, roof);
-  shade.castShadow = false;
-  const bulb = mesh(new THREE.SphereGeometry(0.1, 12, 8), glow(C.yellow), 0.6, 2.18, 0.5, roof);
-  bulb.castShadow = false;
-  // plant and wall art
-  mesh(new THREE.CylinderGeometry(0.25, 0.2, 0.45, 12), mat(C.orange), 2.5, 0.33, -2.0);
-  mesh(new THREE.IcosahedronGeometry(0.45, 0), mat(C.lime), 2.5, 0.9, -2.0);
-  box(0.9, 0.6, 0.05, C.blue, 1.9, 2.0, -2.38);
-  box(0.5, 0.5, 0.05, C.lime, 2.0, 2.0, -2.35);
+  const CHAIR_TURN = Math.PI;   // the chair model's back is on +z
+  for (const [x, z, rot] of Object.values(SEATS)) place("chair", { x, z, y: FLOOR, rot: rot + CHAIR_TURN });
+  // lamp above the table hangs from the roof, so it flies away with it
+  place("lamp", { x: TABLE.x, z: TABLE.z, y: 3.09 - 0.23 * FURN, parent: roof });
+  const bulbGlow = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, color: 0xffb066, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  bulbGlow.position.set(TABLE.x, 2.75, TABLE.z);
+  bulbGlow.scale.setScalar(1.2);
+  roof.add(bulbGlow);
 
-  // ---------- people ----------
-  function makePerson({ s = 1, shirt, pants, skin = C.skin, hair = C.ink, longHair = false }) {
+  // ---------- characters ----------
+  const CLIPS = ["idle", "walk", "sit", "interact-right", "holding-right", "emote-yes", "emote-no", "pick-up"];
+  function character(name, scale) {
+    const gltf = models[name];
+    const inner = gltf.scene;
+    inner.scale.setScalar(scale);
     const group = new THREE.Group();
-    const hipY = 0.82 * s;
-    const hips = new THREE.Group();
-    hips.position.y = hipY;
-    group.add(hips);
-    const limb = (radius, length, color, parent, x, y, len) => {
-      const pivot = new THREE.Group();
-      pivot.position.set(x, y, 0);
-      parent.add(pivot);
-      mesh(new THREE.CapsuleGeometry(radius, length, 4, 8), mat(color), 0, -len, 0, pivot);
-      return pivot;
-    };
-    const legL = limb(0.09 * s, 0.6 * s, pants, hips, -0.11 * s, 0, 0.38 * s);
-    const legR = limb(0.09 * s, 0.6 * s, pants, hips, 0.11 * s, 0, 0.38 * s);
-    for (const leg of [legL, legR]) box(0.16 * s, 0.09 * s, 0.26 * s, C.ink, 0, -0.78 * s, 0.05 * s, leg);
-    mesh(new THREE.CapsuleGeometry(0.21 * s, 0.4 * s, 4, 12), mat(shirt), 0, 0.33 * s, 0, hips);
-    const armL = limb(0.065 * s, 0.42 * s, shirt, hips, -0.28 * s, 0.58 * s, 0.26 * s);
-    const armR = limb(0.065 * s, 0.42 * s, shirt, hips, 0.28 * s, 0.58 * s, 0.26 * s);
-    for (const arm of [armL, armR]) mesh(new THREE.SphereGeometry(0.07 * s, 10, 8), mat(skin), 0, -0.55 * s, 0, arm);
-    const head = new THREE.Group();
-    head.position.y = 0.9 * s;
-    hips.add(head);
-    mesh(new THREE.SphereGeometry(0.18 * s, 18, 14), mat(skin), 0, 0, 0, head);
-    const hairMesh = mesh(new THREE.SphereGeometry(0.19 * s, 18, 12, 0, Math.PI * 2, 0, Math.PI / 2.1), mat(hair), 0, 0.02 * s, -0.015 * s, head);
-    hairMesh.rotation.x = -0.25;
-    if (longHair) box(0.34 * s, 0.32 * s, 0.1 * s, hair, 0, -0.12 * s, -0.13 * s, head);
-    for (const x of [-0.065, 0.065]) mesh(new THREE.SphereGeometry(0.025 * s, 8, 6), mat(C.ink), x * s, 0.02 * s, 0.165 * s, head);
-    mesh(new THREE.BoxGeometry(0.08 * s, 0.02 * s, 0.02 * s), mat(C.pink), 0, -0.07 * s, 0.17 * s, head);
+    group.add(shadows(inner));
     world.add(group);
-    return { group, hips, legL, legR, armL, armR, head, s, hipY };
+    const mixer = new THREE.AnimationMixer(inner);
+    const acts = {};
+    for (const clip of gltf.animations) {
+      if (!CLIPS.includes(clip.name) && name !== "cat" && name !== "dog") continue;
+      const a = mixer.clipAction(clip);
+      a.play();
+      a.paused = true;
+      a.setEffectiveWeight(0);
+      acts[clip.name] = a;
+    }
+    const bones = {};
+    inner.traverse((o) => { if (o.isBone || o.type === "Object3D" || o.type === "Group") bones[o.name] = o; });
+    // pose([[clip, time, weight], ...]) sets the animation exactly; time is in seconds
+    function pose(list) {
+      for (const a of Object.values(acts)) a.setEffectiveWeight(0);
+      for (const [clip, time, w = 1, loop = true] of list) {
+        const a = acts[clip];
+        if (!a) continue;
+        const d = a.getClip().duration;
+        a.time = loop ? ((time % d) + d) % d : Math.min(Math.max(time, 0), d - 0.001);
+        a.setEffectiveWeight(w);
+      }
+      mixer.update(0);
+    }
+    const duration = (clip) => (acts[clip] ? acts[clip].getClip().duration : 1);
+    return { group, inner, pose, duration, bones, scale };
   }
-
-  function sit(person, [x, z, rotY]) {
-    person.group.position.set(x, 0.1 + 0.53 - person.hipY, z);
-    person.group.rotation.y = rotY;
-    person.legL.rotation.x = person.legR.rotation.x = -Math.PI / 2;
-    person.armL.rotation.x = person.armR.rotation.x = -0.7;
+  const ADULT = 1.9, KID = 1.4;
+  const dad = character("dad", ADULT);
+  const mom = character("mom", ADULT * 0.96);
+  const boy = character("boy", KID);
+  const girl = character("girl", KID * 0.95);
+  const cat = character("cat", 0.21);
+  const dog = character("dog", 0.33);
+  const SIT_DROP = 0.0;   // fine-tune for the sitting animation
+  const SEAT_H = FLOOR + 0.24 * FURN;   // top of the chair cushion
+  function seat(person, [x, z, rot]) {
+    person.group.position.set(x, SEAT_H + SIT_DROP, z);
+    person.group.rotation.y = rot;
   }
+  seat(mom, SEATS.mom); seat(boy, SEATS.boy); seat(girl, SEATS.girl);
 
-  const dad = makePerson({ s: 1, shirt: C.blue, pants: C.brown, hair: C.ink });
-  const mom = makePerson({ s: 0.95, shirt: C.pink, pants: C.purple, hair: C.orange, longHair: true });
-  const tim = makePerson({ s: 0.72, shirt: C.orange, pants: C.blue, hair: C.brown, skin: C.skinDark });
-  const sofia = makePerson({ s: 0.68, shirt: C.cyan, pants: C.pink, hair: C.yellow, longHair: true });
-  sit(mom, SEATS.mom);
-  sit(tim, SEATS.tim);
-  sit(sofia, SEATS.sofia);
-  const family = [mom, tim, sofia];
-
-  // Dad's coffee cup in his hand and later on the table
-  const handCup = new THREE.Mesh(cupGeo, cupMat);
-  handCup.add(new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.062, 0.14, 16), mat(C.brown)));
-  handCup.position.set(0, -0.62, 0.06);
-  dad.armR.add(handCup);
-  const tableCup = mesh(cupGeo, cupMat, 1.65, 1.03, 0.55);
-  mesh(new THREE.CylinderGeometry(0.072, 0.062, 0.14, 16), mat(C.brown), 0, -0.01, 0, tableCup);
-
-  // Dad's walk from the coffee machine to his chair
-  const DAD_START = new THREE.Vector3(-1.1, 0.1, -1.45);
-  const walkPath = new THREE.CatmullRomCurve3([
-    DAD_START, new THREE.Vector3(-0.2, 0.1, -1.35), new THREE.Vector3(1.4, 0.1, -1.4),
-    new THREE.Vector3(2.3, 0.1, -0.9), new THREE.Vector3(2.45, 0.1, -0.1), new THREE.Vector3(SEATS.dad[0], 0.1, SEATS.dad[1]),
+  // dad's way: gate -> path -> door -> coffee machine, then machine -> his chair
+  const AT_MACHINE = new THREE.Vector3(MACHINE.x + 0.34, FLOOR, -0.98);
+  const pathIn = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(DOOR_X, 0, 12.2), new THREE.Vector3(DOOR_X, 0, 10.6), new THREE.Vector3(DOOR_X + 0.05, 0, 6.5),
+    new THREE.Vector3(DOOR_X, 0, 3.4), new THREE.Vector3(DOOR_X, FLOOR, 2.0), new THREE.Vector3(-1.75, FLOOR, 0.6),
+    new THREE.Vector3(-1.65, FLOOR, -0.4), AT_MACHINE,
   ]);
-  const yawToMachine = Math.atan2(-1.9 - DAD_START.x, -2.1 - DAD_START.z);
+  const pathTable = new THREE.CatmullRomCurve3([
+    AT_MACHINE, new THREE.Vector3(-1.0, FLOOR, -0.95), new THREE.Vector3(0.6, FLOOR, -1.0),
+    new THREE.Vector3(1.75, FLOOR, -0.85), new THREE.Vector3(2.35, FLOOR, -0.2), new THREE.Vector3(2.3, FLOOR, 0.5),
+  ]);
+  const lenIn = pathIn.getLength(), lenTable = pathTable.getLength();
+  const STRIDE = 0.95;   // metres per walk cycle
+  const T = {             // the timeline, in scroll progress
+    walkIn: [0.035, 0.225], press: [0.255, 0.3], pour: [0.3, 0.41], take: [0.415, 0.445],
+    walkTable: [0.45, 0.6], sit: [0.6, 0.65], talk: [0.63, 0.82],
+  };
+  const yawOf = (v) => Math.atan2(v.x, v.z);
+  // where dad is at progress q (used for dad and, a bit later, for the dog)
+  const tmpV = new THREE.Vector3(), tmpV2 = new THREE.Vector3();
+  function dadState(q, out = {}) {
+    const wIn = clamp01((q - T.walkIn[0]) / (T.walkIn[1] - T.walkIn[0]));
+    const wTable = clamp01((q - T.walkTable[0]) / (T.walkTable[1] - T.walkTable[0]));
+    if (q < T.walkTable[0]) {
+      out.pos = (out.pos || new THREE.Vector3()).copy(pathIn.getPointAt(wIn));
+      out.yaw = wIn < 1 ? yawOf(pathIn.getTangentAt(Math.min(wIn, 0.999))) : lerpAngle(yawOf(pathIn.getTangentAt(1)), Math.PI, smooth(T.walkIn[1], T.walkIn[1] + 0.02, q));
+      out.dist = wIn * lenIn;
+      out.moving = wIn > 0 && wIn < 1;
+    } else {
+      out.pos = (out.pos || new THREE.Vector3()).copy(pathTable.getPointAt(wTable));
+      out.yaw = wTable < 1 ? yawOf(pathTable.getTangentAt(Math.min(wTable, 0.999))) : SEATS.dad[2];
+      out.dist = lenIn + wTable * lenTable;
+      out.moving = wTable > 0 && wTable < 1;
+      if (wTable <= 0) out.yaw = lerpAngle(Math.PI, yawOf(pathTable.getTangentAt(0)), smooth(T.walkTable[0] - 0.006, T.walkTable[0] + 0.01, q));
+    }
+    return out;
+  }
+  const dadNow = {}, dogLead = {};
+  const DOG_REST = new THREE.Vector3(2.45, FLOOR, 1.25);
+  const CAT_SPOT = new THREE.Vector3(2.35, FLOOR, -1.75);
+  const bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.06, 24), std(C.purple, { roughness: 0.4 }));
+  bowl.position.set(CAT_SPOT.x, FLOOR + 0.03, CAT_SPOT.z + 0.3);
+  shadows(bowl);
+  world.add(bowl);
 
   // ---------- floating cards with real numbers from the database ----------
   function cardTexture(title, value, bg) {
-    const c = document.createElement("canvas");
-    c.width = 512; c.height = 300;
-    const g = c.getContext("2d");
-    g.fillStyle = "#111"; g.beginPath(); g.roundRect(14, 14, 490, 278, 36); g.fill();
-    g.fillStyle = bg; g.beginPath(); g.roundRect(4, 4, 486, 274, 32); g.fill();
-    g.lineWidth = 8; g.strokeStyle = "#111"; g.stroke();
-    g.fillStyle = "#111";
-    g.font = 'bold 46px "Comic Neue", "Comic Sans MS", sans-serif';
-    g.fillText(title, 32, 82);
-    g.font = '64px "Rubik Mono One", "Arial Black", sans-serif';
-    let size = 64;
-    while (g.measureText(value).width > 440 && size > 24) { size -= 4; g.font = `${size}px "Rubik Mono One", "Arial Black", sans-serif`; }
-    g.fillText(value, 32, 200);
-    const t = new THREE.CanvasTexture(c);
-    t.colorSpace = THREE.SRGBColorSpace;
-    return t;
+    return canvasTexture(512, 300, (g) => {
+      g.fillStyle = "#111"; g.beginPath(); g.roundRect(14, 14, 490, 278, 36); g.fill();
+      g.fillStyle = bg; g.beginPath(); g.roundRect(4, 4, 486, 274, 32); g.fill();
+      g.lineWidth = 8; g.strokeStyle = "#111"; g.stroke();
+      g.fillStyle = "#111";
+      g.font = 'bold 46px "Comic Neue", "Comic Sans MS", sans-serif';
+      g.fillText(title, 32, 82);
+      let size = 64;
+      g.font = `${size}px "Rubik Mono One", "Arial Black", sans-serif`;
+      while (g.measureText(value).width > 440 && size > 24) { size -= 4; g.font = `${size}px "Rubik Mono One", "Arial Black", sans-serif`; }
+      g.fillText(value, 32, 200);
+    });
   }
   const cards = [];
   function makeCards() {
     const specs = [
-      ["Chores", `${stats.open_tasks} open`, "#fff200", [-0.75, 2.35, 0.75]],
-      ["Spent", stats.spent, "#00ffd5", [0.6, 2.75, 0.45]],
-      ["Shopping", `${stats.to_buy} to buy`, "#c6ff00", [1.95, 2.35, 0.75]],
+      ["Chores", `${stats.open_tasks} open`, "#fff200", [-0.75, 2.3, 0.75]],
+      ["Spent", stats.spent, "#00ffd5", [0.6, 2.7, 0.45]],
+      ["Shopping", `${stats.to_buy} to buy`, "#c6ff00", [1.95, 2.3, 0.75]],
     ];
     for (const [title, value, bg, target] of specs) {
       const m = new THREE.Mesh(new THREE.PlaneGeometry(1.25, 0.73),
-        new THREE.MeshBasicMaterial({ map: cardTexture(title, value, bg), transparent: true }));
+        new THREE.MeshBasicMaterial({ map: cardTexture(title, value, bg), transparent: true, toneMapped: false }));
       m.userData.target = new THREE.Vector3(...target);
       m.visible = false;
       world.add(m);
@@ -327,16 +661,21 @@ function init() {
   (document.fonts ? document.fonts.ready : Promise.resolve()).then(makeCards);
 
   // ---------- camera path: [p, position, look-at] ----------
+  const CUPV = CUP.clone();
   const KEYS = [
-    [0.00, [11, 6.5, 15], [0.3, 2.0, 0]],
-    [0.12, [5.5, 3.8, 10], [0.3, 1.8, 0]],
-    [0.22, [0.8, 2.6, 5.6], [-0.4, 1.5, -1.0]],
-    [0.32, [-2.55, 2.15, 0.9], [-1.6, 1.3, -1.9]],
-    [0.42, [-1.75, 1.6, -0.45], [-1.85, 1.2, -1.95]],
-    [0.52, [-0.2, 2.7, 3.7], [1.4, 1.1, -0.9]],
-    [0.62, [0.7, 2.5, 4.4], [1.3, 1.0, 0.0]],
-    [0.74, [0.6, 2.2, 4.0], [0.6, 1.0, 0.2]],
-    [0.86, [0.6, 6.0, 3.6], [0.6, 1.5, 0.4]],
+    [0.00, [11, 6.5, 17], [0, 1.6, 2]],
+    [0.06, [6.5, 3.4, 15.5], [-1.4, 1.0, 8.5]],
+    [0.13, [2.6, 2.4, 9.5], [-1.6, 1.1, 4.2]],
+    [0.19, [0.4, 2.2, 5.2], [-1.6, 1.2, 1.2]],
+    [0.25, [-2.35, 2.25, 0.9], [-1.4, 1.2, -1.6]],
+    [0.285, [-2.15, 1.95, -0.55], [CUPV.x, CUPV.y + 0.1, CUPV.z]],
+    [0.31, [CUPV.x - 0.34, CUPV.y + 0.4, CUPV.z + 0.46], [CUPV.x + 0.02, CUPV.y + 0.07, CUPV.z]],
+    [0.41, [CUPV.x - 0.24, CUPV.y + 0.32, CUPV.z + 0.34], [CUPV.x + 0.01, CUPV.y + 0.06, CUPV.z]],
+    [0.47, [-1.0, 2.5, 1.8], [-0.5, 0.9, -1.0]],
+    [0.56, [-0.2, 2.9, 3.4], [1.2, 0.8, -0.6]],
+    [0.64, [0.6, 2.4, 4.3], [1.2, 1.0, 0.2]],
+    [0.75, [0.6, 2.2, 3.9], [0.6, 1.0, 0.3]],
+    [0.87, [0.6, 6.0, 3.6], [0.6, 1.5, 0.4]],
     [1.00, [0.6, 7.4, 2.7], [0.6, 1.9, 0.4]],
   ].map(([p, pos, look]) => ({ p, pos: new THREE.Vector3(...pos), look: new THREE.Vector3(...look) }));
   const camPos = new THREE.Vector3(), camLook = new THREE.Vector3();
@@ -349,14 +688,26 @@ function init() {
     camLook.lerpVectors(a.look, b.look, t);
   }
 
+  // ---------- post-processing: a soft bloom makes windows, stars and the lamp glow ----------
+  let composer = null;
+  if (!isSmall) {
+    composer = new EffectComposer(renderer);
+    composer.addPass(new RenderPass(scene, camera));
+    composer.addPass(new UnrealBloomPass(new THREE.Vector2(512, 512), 0.4, 0.5, 0.9));
+    composer.addPass(new OutputPass());
+  }
+
   // ---------- input: scroll, mouse parallax, drag to spin ----------
-  let target = 0, p = 0;
+  let target = 0, p = 0, camOverride = null;
   const pointer = { x: 0, y: 0, sx: 0, sy: 0 };
   let dragAngle = 0, dragging = false, lastX = 0, spin = 0;
+  const params = new URLSearchParams(location.search);
+  const debugP = params.has("p") ? parseFloat(params.get("p")) : null;
 
   function readScroll() {
     const total = story.offsetHeight - window.innerHeight;
     target = total > 0 ? clamp01(-story.getBoundingClientRect().top / total) : 0;
+    if (debugP !== null) target = debugP;
   }
   window.addEventListener("scroll", readScroll, { passive: true });
   window.addEventListener("pointermove", (e) => {
@@ -371,6 +722,7 @@ function init() {
   function resize() {
     const w = canvas.clientWidth, h = canvas.clientHeight;
     renderer.setSize(w, h, false);
+    if (composer) composer.setSize(w, h);
     camera.aspect = w / h;
     camera.fov = w / h < 0.8 ? 62 : 45;   // phones in portrait see a wider angle
     camera.updateProjectionMatrix();
@@ -383,87 +735,166 @@ function init() {
 
   // ---------- the story, as a function of p ----------
   const tmp = new THREE.Vector3();
+  // where the right hand is: just in front of and below the right arm bone, in the character's own space
+  function handPosition(person, out) {
+    const arm = person.bones["arm-right"];
+    person.group.updateMatrixWorld(true);
+    if (!arm) return out.copy(person.group.position);
+    arm.getWorldPosition(out);
+    person.group.worldToLocal(out);
+    out.y -= 0.2;
+    out.z += 0.2;
+    return person.group.localToWorld(out);
+  }
+
   function update(p, time) {
-    // sky: night -> pink morning; stars fade; sun rises
-    scene.background.lerpColors(skyNight, skyMorning, smooth(0.05, 0.3, p));
-    scene.fog.color.copy(scene.background);
-    starMat.opacity = 1 - smooth(0.05, 0.25, p);
-    sunBall.position.y = lerp(-2, 14, smooth(0.05, 0.4, p));
-    sun.intensity = lerp(1.2, 2.4, smooth(0.05, 0.3, p));
-    lamp.intensity = lerp(0, 6, smooth(0.55, 0.7, p));
+    // sky: night -> sunrise
+    const dawn = smooth(0.04, 0.36, p);
+    for (const k of ["top", "mid", "bottom"]) skyUniforms[k].value.lerpColors(NIGHT[k], DAWN[k], dawn);
+    scene.fog.color.copy(skyUniforms.bottom.value).lerp(skyUniforms.mid.value, 0.5);
+    starUniforms.time.value = time;
+    starUniforms.opacity.value = 1 - smooth(0.06, 0.3, p);
+    moon.position.y = lerp(34, 10, smooth(0.05, 0.4, p));
+    moon.visible = p < 0.45;
+    sunBall.position.set(40, lerp(-10, 22, smooth(0.08, 0.5, p)), -75);
+    const sunUp = smooth(0.1, 0.4, p);
+    sun.color.lerpColors(MOON_COL, SUN_COL, sunUp);
+    sun.intensity = lerp(0.9, 2.6, sunUp);
+    sun.position.set(lerp(-14, 16, sunUp), lerp(18, 14, sunUp), lerp(-10, 9, sunUp));
+    hemi.intensity = lerp(0.55, 1.0, sunUp);
+    hemi.color.setHSL(lerp(0.71, 0.08, sunUp), 0.8, lerp(0.6, 0.75, sunUp));
+    scene.environmentIntensity = lerp(0.18, 0.35, sunUp);
+    ground.material.color.lerpColors(NIGHT_GRASS, DAY_GRASS, sunUp);
+    windowMat.emissiveIntensity = frontGlass.emissiveIntensity = lerp(2.4, 0.15, smooth(0.15, 0.45, p));
+    lamp.intensity = lerp(0.4, 3.2, smooth(0.55, 0.7, p));
+    bulbGlow.material.opacity = lerp(0.25, 0.9, smooth(0.55, 0.7, p));
+    kitchenGlow.intensity = smooth(0.2, 0.26, p) * 0.7 * (1 - smooth(0.5, 0.6, p));
 
-    // the house spins at the start (by itself, or by dragging) and turns to face us when scrolling starts
-    const free = 1 - smooth(0.0, 0.1, p);
+    // the house turns slowly at the start (or with a drag) and settles when scrolling starts
+    const free = 1 - smooth(0.0, 0.06, p);
     if (!dragging) spin += 0.003;
-    world.rotation.y = free * Math.sin(spin) * 0.6 + free * dragAngle;
+    world.rotation.y = free * (Math.sin(spin) * 0.5 + dragAngle);
 
-    // front wall fades as we walk in, the roof flies off at the end
-    const frontOpacity = 1 - smooth(0.13, 0.22, p);
-    frontMats.forEach((m) => { m.opacity = frontOpacity; });
+    // gate and door open for dad, front wall fades as we follow him in, roof flies off at the end
+    gate.rotation.y = 0;
+    gate.children[0].rotation.y = -1.4 * (smooth(0.03, 0.05, p) - smooth(0.08, 0.1, p));
+    doorPivot.rotation.y = -1.5 * smooth(0.15, 0.17, p);
+    const frontOpacity = 1 - smooth(0.17, 0.215, p);
+    frontMats.forEach((m) => { m.opacity = frontOpacity; m.depthWrite = frontOpacity > 0.95; });
     front.visible = frontOpacity > 0.01;
-    const lift = smooth(0.74, 0.86, p);
+    const lift = smooth(0.76, 0.88, p);
     roof.position.y = lift * 9;
     roof.rotation.z = lift * 0.5;
-    roofMat.opacity = chimneyMat.opacity = 1 - smooth(0.78, 0.86, p);
+    roofMat.opacity = chimneyMat.opacity = ceilingMat.opacity = 1 - smooth(0.8, 0.88, p);
     roof.visible = lift < 0.99;
+    ceilingMat.visible = p > 0.2;   // ceiling only matters once we are inside
 
-    // coffee: press the button, fill the cup, steam
-    const press = smooth(0.27, 0.31, p) - smooth(0.32, 0.35, p);
-    button.scale.setScalar(1 + press * 0.8);
-    const fill = smooth(0.31, 0.42, p);
-    coffee.scale.y = Math.max(0.01, fill);
-    coffee.position.y = 1.03 + 0.07 * fill;
-    stream.visible = p > 0.31 && p < 0.42;
-    const holding = p >= 0.44;
-    counterCup.visible = coffee.visible = !holding;
-    steam.forEach((puff, i) => {
-      const k = (time * 0.35 + i / steam.length) % 1;
-      const src = holding ? handCup.getWorldPosition(tmp) : tmp.set(-1.9, 1.2, -1.9);
-      puff.position.set(src.x + Math.sin(i * 7 + time) * 0.05, src.y + 0.08 + k * 0.5, src.z + Math.cos(i * 3) * 0.04);
-      puff.material.opacity = (1 - k) * 0.7 * smooth(0.33, 0.38, p) * (1 - smooth(0.7, 0.8, p));
-      puff.visible = puff.material.opacity > 0.01;
-    });
-
-    // dad: brew, pick up the cup, walk to the table, sit, talk
-    const walk = smooth(0.45, 0.61, p);
-    const sitting = smooth(0.61, 0.66, p);
-    const pos = walkPath.getPointAt(walk);
-    dad.group.position.set(pos.x, lerp(0.1, 0.1 + 0.53 - dad.hipY, sitting), pos.z);
-    let yaw = yawToMachine;
-    if (walk > 0 && walk < 1) {
-      const tangent = walkPath.getTangentAt(walk);
-      yaw = Math.atan2(tangent.x, tangent.z);
-    } else if (walk >= 1) {
-      yaw = lerp(Math.atan2(walkPath.getTangentAt(1).x, walkPath.getTangentAt(1).z), SEATS.dad[2], sitting);
+    // ----- dad -----
+    dadState(p, dadNow);
+    const sitting = smooth(T.sit[0], T.sit[1], p);
+    const seatPos = tmp.set(SEATS.dad[0], SEAT_H + SIT_DROP, SEATS.dad[1]);
+    dad.group.position.copy(dadNow.pos).lerp(seatPos, sitting);
+    dad.group.rotation.y = sitting > 0 ? lerpAngle(dadNow.yaw, SEATS.dad[2], sitting) : dadNow.yaw;
+    const walkTime = (dadNow.dist / STRIDE) * dad.duration("walk");
+    const press = smooth(T.press[0], T.press[1], p);
+    const take = smooth(T.take[0], T.take[1], p);
+    const talk = smooth(T.talk[0], T.talk[0] + 0.04, p);
+    if (sitting > 0) {
+      dad.pose([["sit", time, sitting], [dadNow.moving ? "walk" : "idle", dadNow.moving ? walkTime : time, 1 - sitting]]);
+    } else if (dadNow.moving) {
+      const carrying = p > T.walkTable[0];
+      dad.pose([["walk", walkTime, carrying ? 0.7 : 1], ["holding-right", time, carrying ? 0.3 : 0]]);
+    } else if (p > T.press[0] - 0.01 && p < T.press[1] + 0.01) {
+      dad.pose([["interact-right", press * dad.duration("interact-right"), 1, false]]);
+    } else if (p > T.take[0] - 0.01 && p < T.walkTable[0]) {
+      dad.pose([["interact-right", take * dad.duration("interact-right") * 0.5, 1 - take, false], ["holding-right", time, take]]);
+    } else {
+      dad.pose([["idle", time]]);
     }
-    dad.group.rotation.y = yaw;
-    const stride = Math.sin(walk * Math.PI * 14) * 0.6 * (walk > 0 && walk < 1 ? 1 : 0);
-    dad.legL.rotation.x = lerp(stride, -Math.PI / 2, sitting);
-    dad.legR.rotation.x = lerp(-stride, -Math.PI / 2, sitting);
-    dad.armL.rotation.x = lerp(-stride * 0.8, -0.7, sitting);
-    const reach = -1.3 * press;
-    const hold = holding ? -1.0 : 0;
-    dad.armR.rotation.x = lerp(reach + hold, -0.7, sitting);
-    handCup.visible = holding && p < 0.66;
-    tableCup.visible = p >= 0.66;
 
-    // the family talks: heads nod, arms wave a little
-    const talk = smooth(0.62, 0.7, p);
-    [...family, dad].forEach((person, i) => {
-      person.head.rotation.x = Math.sin(time * 3 + i * 1.7) * 0.12 * talk;
-      person.head.rotation.y = Math.sin(time * 1.3 + i) * 0.25 * talk;
-      if (person !== dad || sitting >= 1) {
-        person.armL.rotation.x = -0.7 - Math.max(0, Math.sin(time * 2.2 + i * 2)) * 0.6 * talk;
-      }
+    // ----- the family at the table -----
+    [mom, boy, girl].forEach((person, i) => {
+      const nod = Math.max(0, Math.sin(time * 0.9 + i * 2.1));
+      person.pose([["sit", time + i], [i % 2 ? "emote-no" : "emote-yes", time * 0.8 + i, 0.25 * talk * nod]]);
+      const head = person.bones.head;
+      if (head) head.rotation.y += Math.sin(time * 1.1 + i * 2) * 0.35 * (0.3 + talk * 0.7);
     });
-    mom.hips.position.y = mom.hipY + Math.abs(Math.sin(time * 6)) * 0.02 * talk;
+    if (sitting >= 1) {
+      const head = dad.bones.head;
+      if (head) head.rotation.y += Math.sin(time * 1.3) * 0.3 * talk;
+    }
 
-    // cards rise from the table at the end and face the camera
-    const show = smooth(0.8, 0.93, p);
+    // ----- coffee -----
+    const pouring = smooth(T.pour[0], T.pour[0] + 0.01, p) * (1 - smooth(T.pour[1] - 0.01, T.pour[1], p));
+    const fill = smooth(T.pour[0] + 0.005, T.pour[1], p);
+    const holding = p >= T.take[0] + 0.012;
+    counterMug.visible = liquid.visible = !holding;
+    liquidWrap.scale.y = Math.max(0.0005, fill * 0.098);
+    crema.position.y = Math.max(0.0005, fill * 0.098) + 0.0005;
+    crema.material.opacity = smooth(0.0, 0.15, fill);
+    crema.rotation.z = fill * 3 + time * 0.1 * pouring;
+    crema.scale.setScalar(0.9 + 0.1 * fill);
+    const surfaceY = CUP.y + 0.012 + fill * 0.098;
+    streams.forEach((m, i) => {
+      m.visible = pouring > 0.01;
+      if (m.visible) buildStream(m, (i ? 1 : -1) * 0.012, SPOUT_Y, surfaceY, pouring, time);
+    });
+    ripples.forEach((r, i) => {
+      const k = (time * 1.6 + i / 3) % 1;
+      r.visible = pouring > 0.01 && fill > 0.05;
+      r.position.set(CUP.x, surfaceY + 0.001, CUP.z + 0.004);
+      r.scale.setScalar(0.006 + k * 0.045);
+      r.material.opacity = (1 - k) * 0.35 * pouring;
+    });
+    drops.forEach((d) => {
+      const { a, v, off } = d.userData;
+      const k = (time * 2.2 + off) % 1;
+      d.visible = pouring > 0.2 && fill > 0.03;
+      d.position.set(CUP.x + Math.cos(a) * v * 0.06 * k, surfaceY + v * 0.12 * k - 0.35 * k * k, CUP.z + Math.sin(a) * v * 0.06 * k);
+      d.scale.setScalar((1 - k) * pouring);
+    });
+    // the mug travels: counter -> hand -> table
+    handMug.visible = holding && sitting < 0.5;
+    tableMug.visible = sitting >= 0.5;
+    if (handMug.visible) {
+      handPosition(dad, handMug.position);
+      handMug.rotation.y = dad.group.rotation.y + Math.PI / 2;
+    }
+    const steamFrom = tableMug.visible ? tableMug.position : handMug.visible ? handMug.position : CUP;
+    const steamOn = smooth(T.pour[0] + 0.03, T.pour[0] + 0.07, p) * (1 - smooth(0.74, 0.8, p));
+    steam.forEach((s, i) => {
+      const k = (time * 0.32 + s.userData.off) % 1;
+      s.position.set(steamFrom.x + Math.sin(k * 5 + i) * 0.03 * k, steamFrom.y + 0.11 + k * 0.45, steamFrom.z + Math.cos(k * 4 + i) * 0.03 * k);
+      s.scale.setScalar(0.06 + k * 0.22);
+      s.material.opacity = Math.sin(k * Math.PI) * 0.55 * steamOn;
+      s.material.rotation += 0.004;
+      s.visible = s.material.opacity > 0.01;
+    });
+    powerLed.material.color.setHex(pouring > 0.01 || (p > T.press[0] + 0.02 && p < T.pour[1]) ? 0xff3366 : 0x33ff88);
+
+    // ----- the dog follows dad, then lies down by his chair -----
+    dadState(p - 0.018, dogLead);
+    const side = tmpV.set(Math.cos(dogLead.yaw), 0, -Math.sin(dogLead.yaw)).multiplyScalar(0.42);
+    const settle = smooth(T.sit[0], T.sit[1] + 0.02, p);
+    dog.group.position.copy(dogLead.pos).add(side).lerp(DOG_REST, settle);
+    dog.group.position.y = Math.max(dog.group.position.y, dogLead.pos.y);
+    dog.group.rotation.y = settle > 0 ? lerpAngle(dogLead.yaw, -Math.PI / 2 - 0.4, settle) : dogLead.yaw;
+    const dogWalk = (dogLead.dist / 0.55) * dog.duration("walk");
+    if (dogLead.moving && settle < 1) dog.pose([["walk", dogWalk]]);
+    else if (p > T.sit[1] && p < T.talk[1]) dog.pose([["gesture-positive", time * 0.8]]);
+    else dog.pose([["idle", time]]);
+
+    // ----- the cat eats, then dances when everyone is at the table -----
+    cat.group.position.copy(CAT_SPOT);
+    cat.group.rotation.y = 0;
+    const party = smooth(T.talk[0], T.talk[0] + 0.03, p);
+    cat.pose([["eat", time * 0.8, 1 - party], ["dance", time, party]]);
+
+    // ----- cards rise from the table and face the camera -----
     cards.forEach((card, i) => {
       const t = smooth(0.8 + i * 0.03, 0.9 + i * 0.03, p);
-      card.visible = show > 0.01;
-      card.position.lerpVectors(tmp.set(0.6, 1.0, 0.5), card.userData.target, t);
+      card.visible = t > 0.01;
+      card.position.lerpVectors(tmpV2.set(TABLE.x, TABLE_TOP, TABLE.z), card.userData.target, t);
       card.position.y += Math.sin(time * 2 + i) * 0.04 * t;
       card.scale.setScalar(Math.max(0.001, t * (1 + Math.sin(t * Math.PI) * 0.2)));
       card.quaternion.copy(camera.quaternion);
@@ -473,8 +904,10 @@ function init() {
     cameraAt(p);
     pointer.sx = lerp(pointer.sx, pointer.x, 0.05);
     pointer.sy = lerp(pointer.sy, pointer.y, 0.05);
-    camera.position.copy(camPos).add(tmp.set(pointer.sx * 0.35, -pointer.sy * 0.2, 0));
+    const close = 1 - smooth(0.27, 0.31, p) * (1 - smooth(0.41, 0.46, p));   // less wobble in the close-up
+    camera.position.copy(camPos).add(tmp.set(pointer.sx * 0.35 * close, -pointer.sy * 0.2 * close, 0));
     camera.lookAt(camLook);
+    if (camOverride) { camera.position.set(...camOverride[0]); camera.lookAt(...camOverride[1]); }
   }
 
   // ---------- captions and progress bar ----------
@@ -499,7 +932,7 @@ function init() {
     if (Math.abs(p - target) < 0.0001) p = target;
     update(p, clock.elapsedTime);
     updateCaptions(p);
-    renderer.render(scene, camera);
+    if (composer) composer.render(); else renderer.render(scene, camera);
   }
 
   resize();
@@ -507,4 +940,7 @@ function init() {
   p = target;
   frame();
   loading.classList.add("hidden");
+  if (params.has("debug")) window.__domik = { scene, camera, models, dad, mom, boy, girl, cat, dog, setP: (v) => { target = p = v; }, cam: (pos, look) => { camOverride = pos ? [pos, look] : null; } };
 }
+
+if (renderer) init().catch((err) => { console.error(err); startFallback(); });

@@ -26,10 +26,14 @@
       <canvas id="scene" aria-hidden="true"></canvas>
       <div class="loading" id="loading">Building the house…</div>
 
-      <div class="caption caption-hero" data-from="0" data-to="0.11">
+      <div class="caption caption-hero" data-from="0" data-to="0.07">
         <h1>Domik</h1>
         <p>The family HQ for chores, money and groceries.</p>
         <p class="hint">Scroll down to step inside ↓ <span class="drag-hint">· drag the house to spin it</span></p>
+      </div>
+      <div class="caption caption-right" data-from="0.08" data-to="0.2">
+        <p class="tag">06:55</p>
+        <h2>Back from the morning walk.</h2>
       </div>
       <div class="caption caption-left" data-from="0.24" data-to="0.40">
         <p class="tag">06:58</p>
@@ -77,7 +81,7 @@
   </section>
 
   <script id="landing-stats" type="application/json">{{ {'open_tasks': stats.open_tasks, 'spent': (stats.spent|money), 'to_buy': stats.to_buy}|tojson }}</script>
-  <script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js"}}</script>
+  <script type="importmap">{"imports": {"three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js", "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"}}</script>
   <script type="module" src="{{ url_for('static', filename='js/scene.js') }}"></script>
 </body>
 </html>

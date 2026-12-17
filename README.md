@@ -30,7 +30,7 @@ help the person who runs the house decide what to change.
 | 3 | **Shopping list** | Add items with quantity, tick as bought, delete, clear all bought items; duplicates are refused |
 | 4 | **Family** | Add, edit and remove family members with a role and a color; cards show open chores and money paid this month |
 | 5 | **Summary (manager page)** | Spent this month vs last month, budget used and month-end forecast, chart of spending vs budget pace, spending by category and by person, last 6 months, chores per person, budget editor, and plain-language advice ("Fun is over budget by 20%", "Tim has 3 overdue tasks…") |
-| 6 | **3D landing page** | A scroll-driven 3D story made with Three.js: scroll down and the animation plays, scroll up and it plays backwards. At the start you can drag the house to spin it. The floating cards at the end show live numbers from the database |
+| 6 | **3D landing page** | A scroll-driven 3D story made with Three.js and animated CC0 models: dad walks home with the dog under the stars, makes coffee and sits down with the family. Scroll down and the story plays, scroll up and it plays backwards. At the start you can drag the house to spin it. The floating cards at the end show live numbers from the database |
 
 **Error handling:** every form is checked on the server. Empty or wrong input (no title, a letter in the
 amount, a negative amount, more than 2 decimals, a date in the future, a duplicate name...) shows a clear
@@ -121,6 +121,13 @@ scratch as a smaller app, keeping the idea of a shared family hub. Differences:
 - PostgreSQL support for free hosting;
 - a scroll-driven 3D landing page;
 - its own name, logo and design.
+
+## 3D models
+
+The people, pets, furniture and garden in the 3D story are free models by [Kenney](https://kenney.nl)
+(packs "Mini Characters", "Cube Pets", "Furniture Kit" and "Nature Kit"), released under the
+[CC0 license](https://creativecommons.org/publicdomain/zero/1.0/). They live in `app/static/models/`.
+The coffee stream, crema, steam, sky and stars are made in code with Three.js.
 
 ## AI tools used
 
