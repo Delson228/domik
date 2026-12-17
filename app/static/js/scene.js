@@ -551,10 +551,16 @@ async function init() {
       acts[clip.name] = a;
     }
     const bones = {};
-    inner.traverse((o) => { if (o.isBone || o.type === "Object3D" || o.type === "Group") bones[o.name] = o; });
+    const rest = [];
+    inner.traverse((o) => {
+      if (o.isBone || o.type === "Object3D" || o.type === "Group") bones[o.name] = o;
+      if (o !== inner) rest.push([o, o.position.clone(), o.quaternion.clone()]);
+      if (o.isMesh) o.frustumCulled = false;   // animated meshes move outside their bind-pose box
+    });
     // pose([[clip, time, weight], ...]) sets the animation exactly; time is in seconds
     function pose(list) {
       for (const a of Object.values(acts)) a.setEffectiveWeight(0);
+      for (const [o, pos, quat] of rest) { o.position.copy(pos); o.quaternion.copy(quat); }
       for (const [clip, time, w = 1, loop = true] of list) {
         const a = acts[clip];
         if (!a) continue;
@@ -670,7 +676,8 @@ async function init() {
     [0.25, [-2.35, 2.25, 0.9], [-1.4, 1.2, -1.6]],
     [0.285, [-2.15, 1.95, -0.55], [CUPV.x, CUPV.y + 0.1, CUPV.z]],
     [0.31, [CUPV.x - 0.34, CUPV.y + 0.4, CUPV.z + 0.46], [CUPV.x + 0.02, CUPV.y + 0.07, CUPV.z]],
-    [0.41, [CUPV.x - 0.24, CUPV.y + 0.32, CUPV.z + 0.34], [CUPV.x + 0.01, CUPV.y + 0.06, CUPV.z]],
+    [0.405, [CUPV.x - 0.24, CUPV.y + 0.32, CUPV.z + 0.34], [CUPV.x + 0.01, CUPV.y + 0.06, CUPV.z]],
+    [0.44, [0.25, 1.85, -1.15], [-1.35, 0.95, -1.45]],
     [0.47, [-1.0, 2.5, 1.8], [-0.5, 0.9, -1.0]],
     [0.56, [-0.2, 2.9, 3.4], [1.2, 0.8, -0.6]],
     [0.64, [0.6, 2.4, 4.3], [1.2, 1.0, 0.2]],
@@ -817,17 +824,17 @@ async function init() {
       const nod = Math.max(0, Math.sin(time * 0.9 + i * 2.1));
       person.pose([["sit", time + i], [i % 2 ? "emote-no" : "emote-yes", time * 0.8 + i, 0.25 * talk * nod]]);
       const head = person.bones.head;
-      if (head) head.rotation.y += Math.sin(time * 1.1 + i * 2) * 0.35 * (0.3 + talk * 0.7);
+      if (head) head.rotateY(Math.sin(time * 0.7 + i * 2) * 0.25 * (0.3 + talk * 0.7));
     });
     if (sitting >= 1) {
       const head = dad.bones.head;
-      if (head) head.rotation.y += Math.sin(time * 1.3) * 0.3 * talk;
+      if (head) head.rotateY(Math.sin(time * 0.8) * 0.22 * talk);
     }
 
     // ----- coffee -----
     const pouring = smooth(T.pour[0], T.pour[0] + 0.01, p) * (1 - smooth(T.pour[1] - 0.01, T.pour[1], p));
     const fill = smooth(T.pour[0] + 0.005, T.pour[1], p);
-    const holding = p >= T.take[0] + 0.012;
+    const holding = p >= T.take[0];
     counterMug.visible = liquid.visible = !holding;
     liquidWrap.scale.y = Math.max(0.0005, fill * 0.098);
     crema.position.y = Math.max(0.0005, fill * 0.098) + 0.0005;
@@ -854,13 +861,15 @@ async function init() {
       d.scale.setScalar((1 - k) * pouring);
     });
     // the mug travels: counter -> hand -> table
-    handMug.visible = holding && sitting < 0.5;
-    tableMug.visible = sitting >= 0.5;
-    if (handMug.visible) {
+    handMug.visible = holding;
+    tableMug.visible = false;
+    if (holding) {
       handPosition(dad, handMug.position);
-      handMug.rotation.y = dad.group.rotation.y + Math.PI / 2;
+      if (take < 1) handMug.position.lerpVectors(CUP, handMug.position, take);
+      if (sitting > 0) handMug.position.lerp(tableMug.position, smooth(0.3, 1, sitting));
+      handMug.rotation.y = lerpAngle(0, dad.group.rotation.y + Math.PI / 2, take);
     }
-    const steamFrom = tableMug.visible ? tableMug.position : handMug.visible ? handMug.position : CUP;
+    const steamFrom = holding ? handMug.position : CUP;
     const steamOn = smooth(T.pour[0] + 0.03, T.pour[0] + 0.07, p) * (1 - smooth(0.74, 0.8, p));
     steam.forEach((s, i) => {
       const k = (time * 0.32 + s.userData.off) % 1;
@@ -888,7 +897,8 @@ async function init() {
     cat.group.position.copy(CAT_SPOT);
     cat.group.rotation.y = 0;
     const party = smooth(T.talk[0], T.talk[0] + 0.03, p);
-    cat.pose([["eat", time * 0.8, 1 - party], ["dance", time, party]]);
+    const snack = smooth(0, 0.4, (time % 12) - 8) * (1 - smooth(10.6, 11.2, time % 12));   // eats ~3 s out of every 12
+    cat.pose([["idle", time, (1 - party) * (1 - snack)], ["eat", time * 0.8, (1 - party) * snack], ["dance", time, party]]);
 
     // ----- cards rise from the table and face the camera -----
     cards.forEach((card, i) => {
